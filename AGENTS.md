@@ -165,9 +165,7 @@ argument: the listener reads it and removes it from its own environment
 root-owned outside the tree a job can write, so a job cannot edit it, but it
 runs as the job's user, so a job can kill it before its trap fires: its cleanup
 is housekeeping, and the reset the root `ExecStartPre` runs with
-`trust=untrusted` is what isolates one job from the next. `StartLimitIntervalSec=0`, `RestartSec=1`,
-`OOMPolicy=continue` and the absence of `RestartSteps`/`RestartMaxDelaySec`
-are deliberate (the unit template says why beside each). The restart backoff
+`trust=untrusted` is what isolates one job from the next. The restart backoff
 is keyed on cycles that ran no job — a `_diag/Worker_*.log` newer than the
 cycle's marker (`N.jit`, `N.start`) — never on the exit status, which
 run-helper sets to 0 even on a terminated error.
@@ -254,16 +252,12 @@ run-helper sets to 0 even on a terminated error.
   any of these. `curl -K -` is not a substitute: its unquoted value form drops a
   malformed header silently, which sends the request unauthenticated instead of
   failing.
-- **Adding a variable means its `defaults/main.yaml` entry, its row in the
-  README's variable table, and its place in `inventory/example`.** A role's
-  variables carry its prefix (`runner_`, `runner_github_`, `runner_azp_`), and
-  a private fact starts with `_runner_`. The sync list below says what else a
-  variable can drag in.
 - **`ansible.builtin` only, always fully qualified.** The collection has zero
   dependencies on purpose: no `ansible.posix`, no `community.*`. Modules and
   roles are called by their FQCN (`rios0rios0.runner_hardening.runner_host`),
   and the code stays clean under the ansible-lint `production` profile, every
-  task named and capitalised.
+  task named and capitalised. A role's variables carry its prefix (`runner_`,
+  `runner_github_`, `runner_azp_`), and a private fact starts with `_runner_`.
 - **Every converge is idempotent.** A second converge reports `changed=0`, and
   the converge workflow fails a pull request that breaks it. Prefer a module to
   `command`/`shell`; every `command`/`shell` has a `changed_when`, and
@@ -273,9 +267,9 @@ run-helper sets to 0 even on a terminated error.
   `false`, and every task that dismantles Docker, de-privileges an account or
   deletes state asserts it.
 - **De-privileging touches only the accounts `runner_old_users` names.** The
-  candidates the converge finds are reported, never acted on: the installer's
-  habit of taking a lone detected account on its own is gone, and a guess here
-  locks an account out and kills its processes. The protections (uid 1000, a
+  candidates the converge finds are reported, never acted on, even a lone
+  detected account: a guess here locks an account out and kills its
+  processes. The protections (uid 1000, a
   `NOPASSWD` sudoer, an `authorized_keys` owner, an active session) still apply
   to a listed account unless `runner_force_deprivilege` overrides them, and the
   summary lists only the accounts actually de-privileged, naming the protected
@@ -350,15 +344,13 @@ run-helper sets to 0 even on a terminated error.
   go through them (`azp-cycle` by way of `lib.sh`'s `wait_out_backoff` and
   `record_cycle`), so both flavours back off the same way, and the suite tests
   the one definition.
-- **systemd-oomd is not part of the design.** The slice carries no `ManagedOOM*`
-  policy (its own comment says why); its `MemoryMax` confines the kernel's OOM
-  killer to CI, and `OOMPolicy=continue` makes that kill a failed step. Heavy
+- **The unit's restart, OOM and temp-directory settings are deliberate; keep
+  them.** `StartLimitIntervalSec=0`, `RestartSec=1`, `OOMPolicy=continue`,
+  `PrivateTmp=yes` with `TMPDIR=/var/tmp` (never `/tmp`), and no
+  `RestartSteps`, `RestartMaxDelaySec` or `ManagedOOM*`: the templates say why
+  beside each, and `test/ansible/templates_flavor.yaml` asserts every one. Heavy
   jobs are kept apart by routing (the `heavy` label or capability) and sized by
-  `CODEQL_RAM`, not by killing them sooner.
-- **`TMPDIR=/var/tmp` in the unit is deliberate** (the unit template says why:
-  Ubuntu `26.04`'s `/tmp` is a small tmpfs every runner shares). Do not point
-  `TMPDIR` back at `/tmp`, and do not drop `PrivateTmp=`, which is what makes
-  `/var/tmp` private.
+  `CODEQL_RAM`, not by an OOM policy that kills them sooner.
 - **An Azure DevOps container job's steps run as container root.** The agent
   runs them as `docker exec -u <its own uid>`, which rootless Docker maps to a
   subordinate uid that owns nothing of the agent's; `azp-docker`, first on
@@ -427,9 +419,8 @@ These sets live in more than one file and drift silently:
    against numbers the shell installer's own arithmetic produced;
 4. `test/ansible/templates.yaml`: renders the unit, slice, drop-ins, timers and
    `host.env` for both flavours into a scratch directory, as non-root, and
-   asserts the invariants — the guard's line before the vendor pre lines,
-   `RestartSec=1`, no `RestartSteps`, `OOMPolicy=continue`,
-   `TMPDIR=/var/tmp`, no `ManagedOOM`;
+   asserts the invariants — the guard's line before the vendor pre lines, and
+   every unit setting the rules above call deliberate;
 5. `test/ansible/dns.yaml`: what `dns_settings.yaml` writes into the resolver
    drop-in for each answer and systemd version (`StaleRetentionSec=` only from
    `254`), which server addresses the answer check lets through, and the

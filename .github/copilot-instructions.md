@@ -196,8 +196,10 @@ legacy units, pinned to numbers the shell installer's arithmetic produced);
 `test/ansible/templates.yaml` (the unit, slice, drop-ins, timers and `host.env`
 of both flavours, rendered and checked for their invariants);
 `test/ansible/dns.yaml` (the resolver drop-in the `runner_dns_*` variables
-write, for each answer and systemd version); and
-`ansible-playbook --syntax-check` on every playbook.
+write, for each answer and systemd version); `test/ansible/agent_json.yaml`
+(stripping the byte-order mark is what makes an agent's `.agent` parse);
+`test/ansible/unpack.yaml` (each vendor role's unpack keeps its 0700 staging
+directory root-only); and `ansible-playbook --syntax-check` on every playbook.
 
 The runtime tests source `test/runtime/harness.sh`, which builds a scratch box
 and drives the real scripts against it as non-root, offline. Only what a test
