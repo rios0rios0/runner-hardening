@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-09
+
+### Changed
+
+- refreshed `AGENTS.md` and `.github/copilot-instructions.md`: the Copilot test list now names `test/ansible/agent_json.yaml` and `test/ansible/unpack.yaml`, and `AGENTS.md` merged its duplicated variable and unit-setting rules
+- updated the shared ignore rules of `rios0rios0/pipelines` in `.gitignore`
+
 ## [1.1.1] - 2026-11-18
 
 ### Fixed
