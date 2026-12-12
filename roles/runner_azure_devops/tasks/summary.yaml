@@ -76,8 +76,8 @@
         {{ runner_count_resolved }} Azure Pipelines agent(s) on {{ ansible_facts['hostname'] }}, in pool
         {{ runner_azp_pool }} at {{ runner_azp_url }}, each running one job per process
       - >-
-        all of them together are capped at {{ runner_rp_aggregate | default('?') }} MB by
-        {{ runner_slice }}; {{ ('every job sees CODEQL_RAM=' ~ runner_rp_codeql ~ ' MB')
+        all of them together, their containers included, are capped at
+        {{ runner_rp_aggregate | default('?') }} MB by user.slice; {{ ('every job sees CODEQL_RAM=' ~ runner_rp_codeql ~ ' MB')
         if (runner_rp_codeql | default('')) | string | length > 0 else 'CodeQL sizes itself (codeql_ram=off)' }}
       - "watch them: journalctl -fu '{{ runner_unit }}@*'; systemctl status '{{ runner_unit }}@*'"
       - "use them in a pipeline: pool: {name: '{{ runner_azp_pool }}'}"

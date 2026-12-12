@@ -1030,6 +1030,54 @@ it_fails_verify_on_a_full_disk_whether_or_not_it_holds_caches() {
 }
 it_fails_verify_on_a_full_disk_whether_or_not_it_holds_caches
 
+it_reports_each_runner_slice_and_warns_on_the_old_one() {
+  # given runner 1 already restarted into its user's slice, runner 2 still
+  # running in the old runner slice since the converge that moved it, and
+  # runner 3 between two jobs, with no cgroup, set to start in its user's slice
+  new_box
+  unit_state gha-runner@1.service active running
+  printf '%s\n' '/user.slice/user-1001.slice/gha-runner@1.service' > "$BOX/state/props/gha-runner@1.service.ControlGroup"
+  unit_state gha-runner@2.service active running
+  unit_state gha-runner@3.service activating auto-restart
+  printf '\n' > "$BOX/state/props/gha-runner@3.service.ControlGroup"
+  printf '%s\n' 'user-1003.slice' > "$BOX/state/props/gha-runner@3.service.Slice"
+
+  # when verify reports where each one runs
+  local one two three
+  one=$(admin_probe 'load_host_env; report_runner_slice 1 1001 "$(runner_slice_now 1)"' 2>&1)
+  two=$(admin_probe 'load_host_env; report_runner_slice 2 1002 "$(runner_slice_now 2)"' 2>&1)
+  three=$(admin_probe 'load_host_env; report_runner_slice 3 1003 "$(runner_slice_now 3)"' 2>&1)
+
+  # then the moved runners pass, and the one still in the old slice is a
+  # warning that says when it moves, never a failure
+  assert_contains "should pass a runner in its own user's slice" "$one" "gha-runner@1: in user-1001.slice, one budget with its containers"
+  assert_contains "should warn on a runner still in the old runner slice, saying when it moves" "$two" \
+    "gha-runner@2: still in gha.slice - it moves to user-1002.slice at its next restart"
+  assert_contains "should only warn, never fail, over a runner still in the old slice" "$two" " [!] "
+  assert_contains "should read the slice a runner between jobs starts in" "$three" "gha-runner@3: in user-1003.slice"
+}
+it_reports_each_runner_slice_and_warns_on_the_old_one
+
+it_fails_verify_without_a_cap_on_all_of_ci() {
+  # given user.slice capped by the kernel at the aggregate, then with no cap
+  new_box
+  mkdir -p "$BOX/cgroup/user.slice"
+  printf '%s\n' 11147411456 > "$BOX/cgroup/user.slice/memory.max"
+
+  # when verify reports the cap on all of CI, with the status it returns
+  local capped uncapped
+  capped=$(admin_probe 'load_host_env; set +e; report_aggregate "$(cgroup_mem_max user.slice)" 2>&1; echo "status=$?"')
+  printf 'max\n' > "$BOX/cgroup/user.slice/memory.max"
+  uncapped=$(admin_probe 'load_host_env; set +e; report_aggregate "$(cgroup_mem_max user.slice)" 2>&1; echo "status=$?"')
+
+  # then the kernel's own number is shown in MB, and no cap at all fails verify
+  assert_contains "should show user.slice's memory.max in MB" "$capped" "user.slice capped at 10631 MB"
+  assert_contains "should pass a capped user.slice" "$capped" "status=0"
+  assert_contains "should say user.slice has no cap" "$uncapped" "user.slice has no memory cap"
+  assert_contains "should fail verify when nothing caps all of CI" "$uncapped" "status=1"
+}
+it_fails_verify_without_a_cap_on_all_of_ci
+
 echo
 echo "restart-idle"
 

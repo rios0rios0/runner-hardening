@@ -58,7 +58,8 @@ runner_github | runner_azure_devops  tasks/main.yaml
   4. vendor: helpers, configuration, runner/agent trees; adoption or registration (Azure DevOps)
   5. include_role runner_host, tasks_from: finish
        host.env and the diskguard/janitor/reboot-if-idle scripts → policy facts
-       → unit, slice, protect drop-in, instance drop-ins, user-slice drop-ins → remove stale drop-ins
+       → unit, old runner slice, protect drop-in, user.slice aggregate drop-in, instance drop-ins,
+         user-slice drop-ins → remove stale drop-ins
        → daemon-reload, enable every instance (start it when runner_start_units)
        → notify "Restart idle runners" on any change → the resolver drop-in (runner_dns_*), applied by its own flush
        → janitor, updates, reboot guard, stale artefacts
@@ -87,7 +88,7 @@ it set up converges without anything being renamed.
 | `runner_user_prefix`       | `gha`                           | `azp`                                     |
 | `runner_base_dir`          | `/opt/actions-runner`           | `/opt/azure-pipelines-agent`              |
 | `runner_unit`              | `gha-runner`                    | `azp-agent`                               |
-| `runner_slice`             | `gha.slice`                     | `azp.slice`                               |
+| `runner_slice`             | `gha.slice` (the old runner slice; runners now run in `user-<uid>.slice`) | `azp.slice`                  |
 | `runner_sbin_prefix`       | `gha`                           | `azp`                                     |
 | `runner_config_dir`        | `/etc/github-runner`            | `/etc/azure-pipelines-agent`              |
 | `runner_worker_pattern`    | `Runner\.Worker`                | `Agent\.Worker`                           |
@@ -120,8 +121,9 @@ those read. The table names each script by its installed path; `<sbin>` is
 | `/usr/local/libexec/runner-hardening/azp-run-once`       | `roles/runner_azure_devops/files/azp-run-once.sh` | `./run.sh --once` as the agent user |
 | `/usr/local/libexec/runner-hardening/azp-bin/docker`     | `roles/runner_azure_devops/files/azp-docker.sh` | first on every agent's `.path`; runs the agent's own `docker exec -u <its uid>` of a container job's step as container root, which rootless Docker makes the agent's own user, and hands every other call to the next `docker` on `PATH` unchanged |
 | `/etc/systemd/system/<unit>@.service`                    | `roles/runner_host/templates/runner@.service.j2` | the hardened unit template |
-| `/etc/systemd/system/<slice>`, `system.slice.d/10-<sbin>-protect.conf`, `user-<uid>.slice.d/10-<sbin>-limits.conf` | `roles/runner_host/templates/runner.slice.j2`, `protect.conf.j2`, `user-slice.conf.j2` | the aggregate boundary, the OS floor, the rootless containers' limits |
-| `/etc/systemd/system/<unit>@<n>.service.d/10-instance.conf` | `roles/runner_host/templates/instance.conf.j2` | the runner's paths, memory floor and ceiling, `CODEQL_RAM`, `AGENT_TOOLSDIRECTORY` (`trust=internal`), `runner_instance_env`, `runner_heavy_env` (heavy instances) |
+| `/etc/systemd/system/user.slice.d/10-<sbin>-aggregate.conf`, `user-<uid>.slice.d/10-<sbin>-limits.conf`, `system.slice.d/10-<sbin>-protect.conf` | `roles/runner_host/templates/user-aggregate.conf.j2`, `user-slice.conf.j2`, `protect.conf.j2` | the cap on all of CI (every runner and every container), one runner's budget (its unit and its containers together), the OS floor |
+| `/etc/systemd/system/<slice>`                            | `roles/runner_host/templates/runner.slice.j2`  | the old runner slice, still written so a runner that has not restarted since the move stays capped; empty once every runner has restarted, and removed in a later release |
+| `/etc/systemd/system/<unit>@<n>.service.d/10-instance.conf` | `roles/runner_host/templates/instance.conf.j2` | the runner's slice (`user-<uid>.slice`, its own user's), paths, memory floor and ceiling, `CODEQL_RAM`, `AGENT_TOOLSDIRECTORY` (`trust=internal`), `runner_instance_env`, `runner_heavy_env` (heavy instances) |
 | `/etc/runner-hardening/host.env`                         | `roles/runner_host/templates/host.env.j2`      | what the scripts read: the flavour, the count, trust, the thresholds, the keep list |
 | `/etc/systemd/resolved.conf.d/90-runner-hardening.conf`  | `roles/runner_host/templates/resolved.conf.j2` | systemd-resolved's extra upstream resolvers, fallback resolvers, stale answers and cache, as the `runner_dns_*` variables ask; written only when one is set, removed when none is |
 

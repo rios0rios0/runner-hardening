@@ -33,8 +33,8 @@
       {{ [runner_count_resolved ~ ' ephemeral ' ~ _noun ~ '(s) on ' ~ ansible_facts['hostname'] | default(inventory_hostname)
           ~ ', trust ' ~ runner_trust]
          + _units
-         + ['memory: all ' ~ runner_count_resolved ~ ' together capped at ' ~ runner_rp_aggregate ~ ' MB by '
-            ~ runner_slice ~ '; the OS keeps ' ~ runner_rp_sysmin ~ ' MB; '
+         + ['memory: all ' ~ runner_count_resolved ~ ', their containers included, together capped at '
+            ~ runner_rp_aggregate ~ ' MB by user.slice; the OS keeps ' ~ runner_rp_sysmin ~ ' MB; '
             ~ (('CODEQL_RAM=' ~ runner_rp_codeql ~ ' MB') if runner_rp_codeql | string | length > 0
                else 'CODEQL_RAM unset - CodeQL sizes itself from the whole box')]
          + (['retired: ' ~ (runner_surplus_instances | join(', '))] if runner_surplus_instances | default([]) | length > 0 else [])

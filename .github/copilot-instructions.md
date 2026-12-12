@@ -95,6 +95,17 @@ Makefile targets load the shared config that every repository standardises on.
   thing that replaces a tree. Busy means a worker inside the unit's own cgroup
   (`runner_busy`), never any process of the runner's uid.
 
+- **One memory tree for all of CI.** Each runner unit runs in its own user's
+  slice (`Slice=user-<uid>.slice` in `instance.conf.j2`), beside its rootless
+  daemon and containers, so `user-slice.conf.j2` caps a job's bare steps and
+  containers together, and `user-aggregate.conf.j2`, a drop-in on `user.slice`
+  (`10-<sbin>-aggregate.conf`), caps every runner together. A reload applies
+  that cap at once; a runner moves when it next starts. The old runner slice
+  (`gha.slice`, `azp.slice`) is still written so a runner that has not
+  restarted stays capped; it empties as runners restart, and a later release
+  removes it. Retiring one runner leaves the aggregate drop-in; `uninstall`
+  removes it.
+
 ## Conventions a generic assistant gets wrong here
 
 - **No secret may become a command-line argument, anywhere.**

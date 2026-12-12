@@ -2,17 +2,26 @@
   Runner n's own drop-in. Its paths, environment and memory embed the runner
   user's numeric uid, which the unit template cannot know. Rendered per
   instance with _runner_host_n and _runner_host_uid.
+
+  Slice= is the runner user's own slice, where its rootless daemon and every
+  container a job starts already live: the per-user drop-in
+  (user-slice.conf.j2) then caps a runner's bare steps and its containers
+  together, one budget across both paths, and user.slice
+  (user-aggregate.conf.j2) caps all of CI. Slice= only takes effect when the
+  unit starts, so a runner moves at its next restart, which an ephemeral
+  runner reaches after every job.
 #}
 {% set user = runner_user_prefix ~ _runner_host_n %}
 {% set toolcache = _runner_host_toolcache_prefix ~ user %}
 # {{ _runner_host_managed }}
 [Service]
-Slice={{ runner_slice }}
+Slice=user-{{ _runner_host_uid }}.slice
 ReadWritePaths={{ runner_base_dir }}/{{ _runner_host_n }} /home/{{ user }} {{ toolcache }} /run/user/{{ _runner_host_uid }}
 Environment=DOCKER_HOST=unix:///run/user/{{ _runner_host_uid }}/docker.sock
 Environment=XDG_RUNTIME_DIR=/run/user/{{ _runner_host_uid }}
-# Non-container job steps run as children of this unit, so this is the cgroup
-# that governs most builds. Weight, not quota: no ceiling on a lone job.
+# Non-container job steps run as children of this unit. Weight, not quota: no
+# ceiling on a lone job. The memory lines repeat the user slice's, which
+# already bounds this unit and the containers together.
 CPUWeight=100
 IOWeight=100
 MemoryLow={{ runner_rp_fair }}M

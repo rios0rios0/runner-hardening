@@ -130,6 +130,17 @@
           - {n: 4, text: "[Service]\nMemoryLow=2104M\nMemoryMax=5365M\n"}
         slice: "[Slice]\nMemoryMax=7000M\n"
         lowered: [1, 2, 4]
+      - name: 'a lower cap on all of CI drains every runner, with no old slice left'
+        instances: [1, 2]
+        fair: 2104
+        ceilings: [5365, 5365]
+        aggregate: 6612
+        limits:
+          - {n: 1, text: "[Service]\nMemoryLow=2104M\nMemoryMax=5365M\n"}
+          - {n: 2, text: "[Slice]\nMemoryLow=2104M\nMemoryMax=5365M\nTasksMax=8192\n"}
+        slice: ''
+        aggregate_now: "[Slice]\nMemoryAccounting=yes\nMemoryMax=7000M\n"
+        lowered: [1, 2]
       - name: 'an unchanged policy drains nothing'
         instances: [1, 2, 3]
         fair: 2104
