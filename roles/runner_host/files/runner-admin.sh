@@ -132,7 +132,7 @@ mode_verify() {
     id "$ou" &>/dev/null || continue
     bad=0
     for g in sudo docker lxd adm; do
-      if id -nG "$ou" | tr ' ' '\n' | grep -qx "$g"; then
+      if id -nG "$ou" | tr ' ' '\n' | grep -x "$g" >/dev/null; then
         err "${ou} is STILL in group ${g}"; bad=1; fail=1
       fi
     done
@@ -183,7 +183,7 @@ mode_verify() {
   for n in $(seq 1 "$RUNNER_COUNT"); do
     u=$(runner_user "$n"); uid=$(runner_uid "$n" || true)
     if [[ -z "$uid" ]]; then err "${u} missing"; fail=1; continue; fi
-    if id -nG "$u" | tr ' ' '\n' | grep -qxE 'sudo|docker|lxd'; then
+    if id -nG "$u" | tr ' ' '\n' | grep -xE 'sudo|docker|lxd' >/dev/null; then
       err "${u} sits in a privileged group"; fail=1
     fi
     if [[ -S "/run/user/${uid}/docker.sock" ]]; then
@@ -420,7 +420,7 @@ mode_audit() {
   echo "${C_B}out-of-tree kernel modules${C_R}"
   if command -v lsmod >/dev/null && command -v modinfo >/dev/null; then
     lsmod | awk 'NR>1{print $1}' | while read -r m; do
-      modinfo "$m" 2>/dev/null | grep -q '^filename:.*/kernel/' || echo "    $m"
+      modinfo "$m" 2>/dev/null | grep '^filename:.*/kernel/' >/dev/null || echo "    $m"
     done
   else
     echo "    (lsmod/modinfo unavailable - skipped)"
