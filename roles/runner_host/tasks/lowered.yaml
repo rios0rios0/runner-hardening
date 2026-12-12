@@ -2,14 +2,17 @@
 # Pure: set_fact only, no host access (test/ansible/policy.yaml drives it).
 # Inputs: _runner_host_current_limits, a list of {n, text}, one per drop-in a
 # runner runs under now (its unit's 10-instance.conf and its user slice's
-# limits); _runner_host_current_slice, the runners' slice as it is now ('' when
-# there is none); runner_instances, runner_rp_fair, runner_rp_ceilings and
-# runner_rp_aggregate.
+# limits); _runner_host_current_slice, the old runners' slice as it is now (''
+# when there is none); _runner_host_current_aggregate, the user.slice drop-in
+# that caps all of CI as it is now ('' when there is none, the default);
+# runner_instances, runner_rp_fair, runner_rp_ceilings and runner_rp_aggregate.
 #
 # A daemon-reload applies a lower MemoryMax or MemoryLow to a running unit at
 # once: a busy job is reclaimed below what it holds, or OOM-killed, on the spot.
-# Those runners are drained before anything is written. A lower cap on the
-# slice reaches every runner it holds, the ones above the count included.
+# Those runners are drained before anything is written. A lower aggregate, on
+# either the old slice or user.slice, reaches every runner, the ones above the
+# count included. A cap where there was none is not lower: the first converge
+# that writes user.slice's applies it at once, as the runner slice's was.
 
 - name: 'Read the memory limits the runners run under now'
   ansible.builtin.set_fact:
@@ -27,14 +30,16 @@
       {%- for file in _runner_host_current_limits -%}
       {%- set _ = out.append({'n': file.n | int, 'max': mb(file.text, 'MemoryMax') | int, 'low': mb(file.text, 'MemoryLow') | int}) -%}
       {%- endfor -%}
-      {{ {'slice': mb(_runner_host_current_slice, 'MemoryMax') | int, 'runners': out} }}
+      {{ {'slice': mb(_runner_host_current_slice, 'MemoryMax') | int,
+          'aggregate': mb(_runner_host_current_aggregate | default(''), 'MemoryMax') | int, 'runners': out} }}
 
 # -1 is a limit not set, which nothing can lower.
 - name: 'Work out which runners are about to get less memory'
   ansible.builtin.set_fact:
     _runner_host_lowered_instances: >-
       {%- set out = [] -%}
-      {%- set slice_lowered = _runner_host_limits_now.slice >= 0 and (runner_rp_aggregate | int) < _runner_host_limits_now.slice -%}
+      {%- set slice_lowered = (_runner_host_limits_now.slice >= 0 and (runner_rp_aggregate | int) < _runner_host_limits_now.slice)
+                              or (_runner_host_limits_now.aggregate >= 0 and (runner_rp_aggregate | int) < _runner_host_limits_now.aggregate) -%}
       {%- for now in _runner_host_limits_now.runners -%}
       {%- set kept = now.n in runner_instances -%}
       {%- if slice_lowered

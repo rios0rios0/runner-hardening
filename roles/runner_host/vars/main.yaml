@@ -13,6 +13,11 @@ _runner_host_toolcache_prefix: '/opt/hostedtoolcache-'
 _runner_host_systemd_dir: '/etc/systemd/system'
 _runner_host_cache_dir: '/var/cache/runner-hardening'
 
+# The one memory cap over all of CI: every runner unit and every rootless
+# container live under user.slice (see user-aggregate.conf.j2). Named like the
+# per-user drop-ins (10-<sbin>-limits.conf), so each flavour owns its own file.
+_runner_host_aggregate_dropin: "{{ _runner_host_systemd_dir }}/user.slice.d/10-{{ runner_sbin_prefix }}-aggregate.conf"
+
 # The one resolver file the runner_dns_* variables write. 90 sorts it after
 # the drop-ins an image or an operator usually ships, so its single-value
 # settings (Cache=, StaleRetentionSec=) win; DNS= and FallbackDNS= are lists,

@@ -225,8 +225,9 @@ jobs:
           for d in "$sd/${UNIT}"@[0-9]*.service.d; do
             d=${d##*/}; units+=("$sd/${d%.d}")
           done
-          # The rootless containers' slices, which carry their own drop-in.
-          for f in "$sd"/user-*.slice.d/10-"${PREFIX}"-limits.conf; do
+          # Each runner's own slice, which holds its unit and its containers,
+          # and user.slice above them, which caps all of CI.
+          for f in "$sd"/user-*.slice.d/10-"${PREFIX}"-limits.conf "$sd"/user.slice.d/10-"${PREFIX}"-aggregate.conf; do
             d=${f%/*}; d=${d##*/}; units+=("$sd/${d%.d}")
           done
           # The service glob above also matches the template.
@@ -242,6 +243,23 @@ jobs:
           printf '%s\n' "$out" | tee "$RUNNER_TEMP/logs/systemd-analyze-verify.log"
           if (( rc != 0 )) || grep -qE "${PREFIX}[.@-]" <<<"$out"; then
             echo "::error::systemd-analyze verify found a problem in the installed units"
+            exit 1
+          fi
+
+      # The drop-in is only half of it: the reload must have put the cap on
+      # the running user.slice, with no runner restarted to get it there.
+      - name: 'Verify the cap on all of CI is live'
+        shell: 'bash'
+        env:
+          PREFIX: "${{ matrix.prefix }}"
+        run: |
+          dropin="/etc/systemd/system/user.slice.d/10-${PREFIX}-aggregate.conf"
+          cat "$dropin"
+          want=$(sed -n 's/^MemoryMax=\([0-9][0-9]*\)M$/\1/p' "$dropin")
+          live=$(cat /sys/fs/cgroup/user.slice/memory.max)
+          printf 'drop-in: %s MB; user.slice memory.max: %s\n' "${want:-none}" "$live"
+          if [[ -z "$want" || "$live" != "$(( want * 1048576 ))" ]]; then
+            echo "::error::user.slice's live memory.max is not the drop-in's cap"
             exit 1
           fi
 

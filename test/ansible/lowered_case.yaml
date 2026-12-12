@@ -4,6 +4,7 @@
   vars:
     _runner_host_current_limits: "{{ lowered_case.limits }}"
     _runner_host_current_slice: "{{ lowered_case.slice }}"
+    _runner_host_current_aggregate: "{{ lowered_case.aggregate_now | default('') }}"
     runner_instances: "{{ lowered_case.instances }}"
     runner_rp_fair: "{{ lowered_case.fair }}"
     runner_rp_ceilings: "{{ lowered_case.ceilings }}"

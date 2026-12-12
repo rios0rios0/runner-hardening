@@ -4,6 +4,14 @@
 # through the restart handler, so nothing here waits on a drain or stops a job
 # - except when a runner is about to get LESS memory: the reload would apply
 # that to the job it is running at once, so that runner is drained first.
+#
+# Where the memory lives: each runner unit runs in its own user's slice, with
+# the containers its jobs start, capped there by the user-slice drop-in, and
+# all of CI is capped by the drop-in on user.slice. The reload applies a new
+# or changed user.slice cap to the live cgroup at once, as it does every
+# slice's; a runner moves into its user's slice when it next starts. The old
+# runner slice is still written, so a runner that has not restarted yet stays
+# capped until it does.
 
 - name: 'Record each runner uid'
   ansible.builtin.import_tasks: 'uids.yaml'
@@ -42,6 +50,12 @@
   register: '_runner_host_slice_read'
   failed_when: false
 
+- name: 'Read the cap on all of CI now'
+  ansible.builtin.slurp:
+    src: "{{ _runner_host_aggregate_dropin }}"
+  register: '_runner_host_aggregate_read'
+  failed_when: false
+
 - name: 'Work out which runners are about to get less memory'
   ansible.builtin.include_tasks: 'lowered.yaml'
   vars:
@@ -52,6 +66,7 @@
       {%- endfor -%}
       {{ out }}
     _runner_host_current_slice: "{{ _runner_host_slice_read.content | default('') | b64decode }}"
+    _runner_host_current_aggregate: "{{ _runner_host_aggregate_read.content | default('') | b64decode }}"
 
 - name: 'Write the definitions and bring every runner up'
   block:
@@ -98,7 +113,7 @@
         group: 'root'
         mode: '0755'
       loop: >-
-        {{ [_runner_host_systemd_dir ~ '/system.slice.d']
+        {{ [_runner_host_systemd_dir ~ '/system.slice.d', _runner_host_aggregate_dropin | dirname]
            + (runner_instances | map('regex_replace', '^(.*)$', _runner_host_systemd_dir ~ '/' ~ runner_unit ~ '@\1.service.d') | list)
            + (runner_instances | map('string') | map('extract', _runner_host_uids)
               | map('regex_replace', '^(.*)$', _runner_host_systemd_dir ~ '/user-\1.slice.d') | list) }}
@@ -114,6 +129,17 @@
         group: 'root'
         mode: '0644'
       register: '_runner_host_protect_file'
+      notify: 'Reload systemd'
+
+    # The reload alone applies it to the running user.slice: no runner restarts.
+    - name: 'Write the memory cap on all of CI'
+      ansible.builtin.template:
+        src: 'user-aggregate.conf.j2'
+        dest: "{{ _runner_host_aggregate_dropin }}"
+        owner: 'root'
+        group: 'root'
+        mode: '0644'
+      register: '_runner_host_aggregate_file'
       notify: 'Reload systemd'
 
     - name: 'Write each runner own drop-in'
@@ -181,6 +207,7 @@
       ansible.builtin.set_fact:
         _runner_host_policy_changed: >-
           {{ (_runner_host_unit_file.changed or _runner_host_slice_file.changed or _runner_host_protect_file.changed
+              or _runner_host_aggregate_file.changed
               or (_runner_host_instance_files.results | selectattr('changed') | list | length > 0)
               or (_runner_host_user_slice_files.results | selectattr('changed') | list | length > 0)) | bool }}
 

@@ -39,7 +39,7 @@ by its own instructions is the same arrangement. This project replaces it:
 - **Rootless Docker per runner** — `container:` jobs and `docker build` both keep working, with no root-owned socket for a job to reach.
 - **One job per runner, then a fresh start** — a GitHub runner gets a single-use JIT registration, minted by a root-only helper at every start and handed to the runner in its environment, never on a command line, so no credential and no workspace survives a job; an Azure Pipelines agent runs with `--once`.
 - **Hardened systemd units** — dedicated user, read-only filesystem outside `ReadWritePaths`, no capabilities, no new privileges, private `/tmp`, and job temp files (`TMPDIR`) in a private `/var/tmp` on disk, not the RAM-backed `/tmp` every runner on the box would otherwise share.
-- **Capacity-aware resource policy** — a lone job may use the whole machine, while an aggregate slice ceiling stops the runners together from exhausting the host and keeps any OOM kill inside CI.
+- **Capacity-aware resource policy** — a lone job may use the whole machine, while one aggregate ceiling over every runner and every container stops CI together from exhausting the host and keeps any OOM kill inside CI.
 - **Heavy jobs kept apart** — the first runner on each box also takes jobs the size of a CodeQL analysis (GitHub label `heavy`, Azure Pipelines capability `heavy`), and every job sees a `CODEQL_RAM` sized from the box, so two analyses never pile onto one machine.
 - **Self-maintaining** — before every job a disk guard frees space from that runner's own caches once the disk passes 75%, starting with whatever no job has read in a week; a daily janitor trims Docker images (and on GitHub hosts reaps leaked registrations and warns before the admin PAT expires); a reboot guard applies pending kernel updates only when no runner is busy.
 - **Declarative and idempotent** — the inventory is the whole configuration. A converge brings every host to it, a second one changes nothing (the converge workflow fails a pull request otherwise), and a configuration change never kills a running job.
@@ -179,7 +179,7 @@ shows each one in place.
 | `runner_trust`                    | `internal`                   | `internal` keeps caches warm between jobs; `untrusted` resets the runner's home, tool cache, Docker and workspace before every job — see [Disk](#disk) |
 | `runner_heavy_runners`            | `1`                          | how many runners, from runner 1, also take heavy jobs; `0` for none — see [Memory](#memory) |
 | `runner_codeql_ram`               | `auto`                       | the `CODEQL_RAM`, in MB, every job sees: `auto` sizes it from the box, `off` leaves CodeQL to size itself |
-| `runner_slice_ceiling`            | `none`                       | which runners may grow to the whole slice budget instead of the usual per-runner ceiling: `none`, `heavy` or `all` — see [Memory](#memory) |
+| `runner_slice_ceiling`            | `none`                       | which runners may grow to the whole aggregate budget instead of the usual per-runner ceiling: `none`, `heavy` or `all` — see [Memory](#memory) |
 | `runner_old_users`                | `[]`                         | over-privileged accounts to de-privilege, named explicitly: the converge reports the candidates it finds and touches only the accounts listed here. Each is removed from `sudo`, `docker`, `lxd` and the other root-equivalent groups, locked, its processes killed, and its caches cleared as that account, never as root; its home is left for you to delete. A listed account that is protected is left alone, and the summary names it beside the accounts it did de-privilege |
 | `runner_force_deprivilege`        | `false`                      | de-privilege an account the role protects — uid 1000, a `NOPASSWD` sudoer, an `authorized_keys` owner, an active session. Read the warning first |
 | `runner_drain_timeout`            | `1800`                       | seconds a drain lets running jobs finish before it stops their runners anyway |
@@ -349,7 +349,9 @@ converges without a single user, home, unit or cache being renamed.
 | runner users              | `gha1` … `ghaN`                      | `azp1` … `azpN`                          |
 | instance trees            | `/opt/actions-runner/<n>`            | `/opt/azure-pipelines-agent/<n>`         |
 | units                     | `gha-runner@<n>.service`             | `azp-agent@<n>.service`                  |
-| aggregate slice           | `gha.slice`                          | `azp.slice`                              |
+| runner slice              | `user-<uid>.slice`, the runner user's own | `user-<uid>.slice`, the agent user's own |
+| cap on all of CI          | `user.slice.d/10-gha-aggregate.conf` | `user.slice.d/10-azp-aggregate.conf`     |
+| old slice, emptying       | `gha.slice`                          | `azp.slice`                              |
 | root-only helpers         | `/usr/local/sbin/gha-*`              | `/usr/local/sbin/azp-*`                  |
 | configuration             | `/etc/github-runner`                 | `/etc/azure-pipelines-agent`             |
 | one job per               | single-use JIT registration          | agent process (`run.sh --once`)          |
@@ -550,7 +552,8 @@ comes from.
 ## Operating the fleet
 
 Names here are the GitHub flavour's. On an Azure DevOps host read `azp-` for
-`gha-`, `azp-agent@` for `gha-runner@` and `azp.slice` for `gha.slice` (see
+`gha-`, `azp-agent@` for `gha-runner@`, `azp.slice` for `gha.slice` and
+`10-azp-aggregate.conf` for `10-gha-aggregate.conf` (see
 [What each flavour installs](#what-each-flavour-installs)).
 
 Both timers are installed and enabled by the converge:
@@ -625,12 +628,46 @@ runners wait the full 5 minutes before each one.
 
 ### Memory
 
-Each runner may use most of the machine on its own, and `gha.slice` caps what
-all of them use together, so the operating system always keeps a working set.
+Each runner may use most of the machine on its own, and one cap holds what all
+of them use together, so the operating system always keeps a working set:
+
+| cgroup                                    | holds                                                        | memory                                   |
+|-------------------------------------------|--------------------------------------------------------------|------------------------------------------|
+| `system.slice`                            | sshd, journald, systemd's own services                       | `MemoryMin` floor (`10-gha-protect.conf`) |
+| `user.slice`                              | every runner and its containers, and administrators' logins  | `MemoryMax` = the aggregate (`user.slice.d/10-gha-aggregate.conf`) |
+| `user.slice/user-<uid>.slice`             | one runner: its unit (`gha-runner@<n>`, so its bare steps), its rootless daemon and every container its jobs start | `MemoryLow` fair share, `MemoryMax` that runner's ceiling (`10-gha-limits.conf`) |
+| `gha.slice`                               | nothing, once every runner has restarted (below)             | `MemoryMax` = the aggregate              |
+
+A job's bare steps and its containers share one per-runner budget, whichever
+path the job takes, and every runner together shares the aggregate, so a
+memory-hungry job is OOM-killed inside CI rather than the global OOM killer
+choosing a victim from every process on the box, a job on another runner
+included. `user.slice` also holds administrators' login sessions. sshd and
+journald stay in `system.slice`, behind its `MemoryMin`, so a shell can still
+be opened when CI has filled its cap; inside `user.slice` the kernel's OOM
+killer scores processes by size, so a job's compiler or test suite goes before
+an administrator's shell. Containers start under the runner user's
+`user@<uid>.service`, whose stock unit sets `OOMScoreAdjust=100`, which tips
+the choice further toward them; the runner unit sets no `OOMScoreAdjust`, so
+its bare steps keep the default of 0, like a login shell.
+
+Before this layout the runner units ran in `gha.slice`, the only aggregate
+cap, and the containers in their users' slices under an uncapped `user.slice`:
+CI together could use the aggregate plus every runner's container ceiling. On
+12 GB, 6 vCPU hosts running two or three runners that ended in box-wide OOM
+kills that took processes of jobs on other runners. A converge moves a host
+over without stopping a job: the reload puts the cap on `user.slice` at once,
+and each runner moves into its user's slice the next time it starts, which an
+ephemeral runner does after every job. Until then `gha.slice`, still written,
+keeps capping it. Once every runner has restarted `gha.slice` is empty; a
+later release removes it. `verify` names each runner's slice, warns on one
+still in `gha.slice`, and fails when `user.slice` has no cap; `diagnose` shows
+each cap as the kernel holds it.
+
 What the cap cannot do is choose which jobs share it. A CodeQL analysis sizes
 itself from the whole machine rather than from its runner, and on a mid-sized
 codebase it fills its runner's memory ceiling and swaps on top: two of them on
-one box overrun the slice, swap fills, and the kernel kills one. Three variables
+one box overrun the aggregate, swap fills, and the kernel kills one. Three variables
 keep them apart:
 
 - **`runner_heavy_runners`** (default `1`): runners 1 to N also take heavy jobs —
@@ -648,11 +685,11 @@ keep them apart:
   85% of what is left once the OS and the rootless daemons are reserved, so a
   lone job gets most of the box and a runner beside it keeps something. A job
   that needs more than that to run at all — one compile of a very large package
-  — is killed at that ceiling with the slice's last gigabytes unused. `heavy`
-  lifts the heavy runners to the whole slice budget, so such a job routed there
+  — is killed at that ceiling with the aggregate's last gigabytes unused. `heavy`
+  lifts the heavy runners to the whole aggregate, so such a job routed there
   gets the box while the other runners keep their guaranteed share; `all` lifts
   every runner. (A box with one runner gains little: its ceiling is already its
-  fair share, everything but the reserve.) The slice still caps all runners
+  fair share, everything but the reserve.) The aggregate still caps all runners
   together, so the cost falls on whatever shares the box: a job beside a lifted
   runner can be reclaimed or OOM-killed sooner.
 

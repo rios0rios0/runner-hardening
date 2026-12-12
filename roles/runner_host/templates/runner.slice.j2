@@ -1,13 +1,16 @@
 # {{ _runner_host_managed }}
 [Unit]
-Description={{ _runner_host_flavor_noun[runner_flavor] }}s (aggregate resource boundary)
+Description={{ _runner_host_flavor_noun[runner_flavor] }}s (the old slice, emptied as each runner restarts)
 Before=slices.target
 
 [Slice]
-# Individual runners are deliberately uncapped so a lone job can use the whole
-# machine. THIS is what stops all of them together from exhausting the host,
-# and it keeps any OOM kill inside CI instead of letting the global OOM killer
-# choose a victim from every process on the box.
+# Kept only while existing runners move out. Runners now run in their own
+# users' slices, under user.slice, whose drop-in (user-aggregate.conf.j2) is
+# the aggregate cap over all of CI: this slice capped the runner units alone,
+# never the containers their jobs started, so CI together could exceed it.
+# A runner still running here moves at its next restart, after its job, and
+# until then this cap still bounds it. Once every runner has restarted the
+# slice is empty; a later release removes it.
 MemoryAccounting=yes
 MemoryMax={{ runner_rp_aggregate }}M
 CPUAccounting=yes
@@ -18,5 +21,5 @@ IOWeight=100
 # current Ubuntu and a server install lacks it, so such a policy never acted.
 # Where oomd does run, it SIGKILLs a runner's whole unit, which the CI service
 # reports as a runner that lost communication. The kernel's OOM killer,
-# confined to this slice, kills one process, and the runner reports the step
-# it failed.
+# confined to a memory cap, kills one process, and the runner reports the
+# step it failed. The same holds for user.slice's cap (user-aggregate.conf.j2).

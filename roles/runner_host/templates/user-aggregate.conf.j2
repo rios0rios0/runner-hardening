@@ -1,0 +1,24 @@
+{#
+  The aggregate memory cap over all of CI, as a drop-in on user.slice. Each
+  runner unit runs in its own user's slice (instance.conf.j2), beside the
+  rootless daemon and the containers its jobs start, so user.slice holds every
+  byte CI can use, whichever path a job takes. Before this, the runner units
+  had their own slice and only it was capped in aggregate: the containers'
+  slices sat under an uncapped user.slice, and CI together could take that
+  aggregate plus every runner's container ceiling. On 12 GB, 6 vCPU hosts
+  running two or three runners that left the global OOM killer to pick a
+  victim from every process on the box, jobs on other runners included.
+#}
+# {{ _runner_host_managed }}
+[Slice]
+# Every runner, its bare steps and its containers together, can never use more
+# than this, so an OOM kill stays inside user.slice instead of the global OOM
+# killer choosing from every process on the box. Administrators' login
+# sessions live here too: sshd and journald stay in system.slice, behind its
+# MemoryMin, so a shell can always be opened. Inside this slice the kernel's
+# OOM killer scores processes by size, and a job's compiler or test run
+# outweighs a shell; containers start under the user manager, whose stock
+# unit sets OOMScoreAdjust=100, which tips the choice further toward them.
+MemoryAccounting=yes
+MemoryMax={{ runner_rp_aggregate }}M
+# No ManagedOOM* policy, for the reason runner.slice.j2 gives.

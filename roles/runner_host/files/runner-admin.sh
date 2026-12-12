@@ -63,6 +63,64 @@ report_disk() { # report_disk <mount> <pct> <soft> <hard> <caches>
   fi
 }
 
+# cgroup_mem_max <cgroup> -> that cgroup's memory.max as the kernel holds it,
+# which is what binds, whatever a drop-in says: "<n> MB", "none" for no cap,
+# "?" when it cannot be read. <cgroup> is relative to the cgroup root.
+cgroup_mem_max() {
+  local v
+  v=$(cat "${RUNNER_CGROUP_ROOT:-/sys/fs/cgroup}/$1/memory.max" 2>/dev/null) || v=""
+  if [[ "$v" == "max" ]]; then
+    echo "none"
+  elif [[ "$v" =~ ^[0-9]+$ ]]; then
+    echo "$(( v / 1048576 )) MB"
+  else
+    echo "?"
+  fi
+}
+
+# The cap on all of CI: user.slice holds every runner unit, its rootless
+# daemon and its containers. Returns 1 when it has none, which leaves the
+# global OOM killer to choose among every process on the box once CI fills it.
+report_aggregate() { # report_aggregate <memory.max as cgroup_mem_max says it>
+  if [[ "$1" == "none" ]]; then
+    err "user.slice has no memory cap - every runner and its containers together are unbounded; converge again"
+    return 1
+  elif [[ "$1" == "?" ]]; then
+    warn "cannot read user.slice's memory.max - the cap on all of CI is unknown"
+  else
+    ok "user.slice capped at $1: every runner, its bare steps and its containers together"
+  fi
+}
+
+# runner_slice_now <n> -> the slice runner <n> runs in: the parent of its live
+# cgroup, or, for a unit with none (down, or between two starts), the slice it
+# will start in. A reload changes only the second: a running unit stays where
+# it started until it restarts.
+runner_slice_now() {
+  local cg
+  cg=$(unit_prop "$1" ControlGroup)
+  if [[ "$cg" == /*/* ]]; then
+    cg="${cg%/*}"; printf '%s\n' "${cg##*/}"
+  else
+    unit_prop "$1" Slice
+  fi
+}
+
+# One runner's line in verify; never a failure. In its own user's slice it
+# shares one budget with its containers. In the old runner slice it has not
+# restarted since the converge that moved it: still capped there, and it moves
+# when its job ends.
+report_runner_slice() { # report_runner_slice <n> <uid> <slice>
+  local want="user-${2}.slice"
+  if [[ "$3" == "$want" ]]; then
+    ok "${RUNNER_UNIT}@${1}: in ${want}, one budget with its containers"
+  elif [[ -n "$RUNNER_SLICE" && "$3" == "$RUNNER_SLICE" ]]; then
+    warn "${RUNNER_UNIT}@${1}: still in ${RUNNER_SLICE} - it moves to ${want} at its next restart, after its job"
+  else
+    warn "${RUNNER_UNIT}@${1}: in '${3:-?}', not ${want} - converge again"
+  fi
+}
+
 mode_verify() {
   head1 "Verification"
   local fail=0 n u uid g bad ou st sub res code fails out
@@ -74,7 +132,7 @@ mode_verify() {
     id "$ou" &>/dev/null || continue
     bad=0
     for g in sudo docker lxd adm; do
-      if id -nG "$ou" | tr ' ' '\n' | grep -qx "$g"; then
+      if id -nG "$ou" | tr ' ' '\n' | grep -x "$g" >/dev/null; then
         err "${ou} is STILL in group ${g}"; bad=1; fail=1
       fi
     done
@@ -120,10 +178,12 @@ mode_verify() {
     ok "no job OOM-killed on this box in the last 24h"
   fi
 
+  report_aggregate "$(cgroup_mem_max user.slice)" || fail=1
+
   for n in $(seq 1 "$RUNNER_COUNT"); do
     u=$(runner_user "$n"); uid=$(runner_uid "$n" || true)
     if [[ -z "$uid" ]]; then err "${u} missing"; fail=1; continue; fi
-    if id -nG "$u" | tr ' ' '\n' | grep -qxE 'sudo|docker|lxd'; then
+    if id -nG "$u" | tr ' ' '\n' | grep -xE 'sudo|docker|lxd' >/dev/null; then
       err "${u} sits in a privileged group"; fail=1
     fi
     if [[ -S "/run/user/${uid}/docker.sock" ]]; then
@@ -131,6 +191,7 @@ mode_verify() {
     else
       err "${u}: no rootless docker socket"; fail=1
     fi
+    report_runner_slice "$n" "$uid" "$(runner_slice_now "$n")"
     if has_hook vendor_registered && ! vendor_registered "$n"; then
       warn "${RUNNER_UNIT}@${n}: not registered yet - it has nothing to run"
       continue
@@ -214,6 +275,14 @@ mode_diagnose() {
   echo "    ${C_DIM}latest disk-guard actions (journalctl -t ${RUNNER_SBIN_PREFIX}-diskguard):${C_R}"
   journalctl -t "${RUNNER_SBIN_PREFIX}-diskguard" -n 8 --no-pager -o short-iso 2>/dev/null | sed 's/^/      /'
 
+  # Where the memory caps are, as the kernel holds them. user.slice caps all
+  # of CI; the old runner slice still caps a runner that has not restarted.
+  echo
+  echo "${C_B}memory${C_R}"
+  printf '    user.slice memory.max: %s (every runner and its containers)\n' "$(cgroup_mem_max user.slice)"
+  [[ -z "$RUNNER_SLICE" ]] || printf '    %s memory.max: %s (runners that have not restarted since moving)\n' \
+    "$RUNNER_SLICE" "$(cgroup_mem_max "$RUNNER_SLICE")"
+
   for n in $(seq 1 "$RUNNER_COUNT"); do
     u=$(runner_user "$n"); uid=$(runner_uid "$n"); d=$(runner_dir "$n")
     echo
@@ -223,6 +292,8 @@ mode_diagnose() {
       "$(unit_prop "$n" ExecMainStatus)" "$(unit_prop "$n" NRestarts)" \
       "$(cat "$(run_dir)/${n}.fails" 2>/dev/null || echo 0)"
     printf '    user    : %s (uid %s)\n' "$u" "${uid:-MISSING}"
+    printf '    slice   : %s now, starts in %s, user-%s.slice memory.max %s\n' "$(runner_slice_now "$n")" \
+      "$(unit_prop "$n" Slice)" "${uid:-?}" "$(cgroup_mem_max "user.slice/user-${uid}.slice")"
     printf '    socket  : %s\n' "$( [[ -S /run/user/${uid}/docker.sock ]] && echo present || echo MISSING )"
     printf '    runner  : %s\n' "$(stat -c '%a %U:%G' "${d}/run.sh" 2>/dev/null || echo MISSING)"
     if has_hook vendor_diagnose; then vendor_diagnose "$n"; fi
@@ -349,7 +420,7 @@ mode_audit() {
   echo "${C_B}out-of-tree kernel modules${C_R}"
   if command -v lsmod >/dev/null && command -v modinfo >/dev/null; then
     lsmod | awk 'NR>1{print $1}' | while read -r m; do
-      modinfo "$m" 2>/dev/null | grep -q '^filename:.*/kernel/' || echo "    $m"
+      modinfo "$m" 2>/dev/null | grep '^filename:.*/kernel/' >/dev/null || echo "    $m"
     done
   else
     echo "    (lsmod/modinfo unavailable - skipped)"

@@ -42,7 +42,7 @@
     src: "{{ runner_host_dir }}/templates/{{ test_file }}.j2"
     dest: "{{ test_dir }}/{{ test_file }}"
     mode: '0600'
-  loop: ['runner@.service', 'runner.slice', 'protect.conf', 'janitor.service', 'janitor.timer', 'reboot.service', 'reboot.timer']
+  loop: ['runner@.service', 'runner.slice', 'protect.conf', 'user-aggregate.conf', 'janitor.service', 'janitor.timer', 'reboot.service', 'reboot.timer']
   loop_control:
     loop_var: 'test_file'
 
@@ -102,6 +102,7 @@
     - 'runner@.service'
     - 'runner.slice'
     - 'protect.conf'
+    - 'user-aggregate.conf'
     - 'janitor.service'
     - 'janitor.timer'
     - 'reboot.service'
@@ -194,8 +195,11 @@
       - ['nothing is left unrendered', "{{ _all is not search('[{][{%#]|[%#}][}]') }}"]
       - ['every rendered file ends with a newline', "{{ _files.values() | reject('match', '(?s).*\\n$') | list | length == 0 }}"]
       - ['the slice caps every runner together at the aggregate', "{{ 'MemoryMax=6612M' in _files['runner.slice'].splitlines() and 'MemoryAccounting=yes' in _files['runner.slice'].splitlines() }}"]
+      - ['every runner runs in its own user slice, beside its containers, and none in the old runner slice', "{{ _drop1 | select('match', '^Slice=') | list == ['Slice=user-1001.slice'] and _drop2 | select('match', '^Slice=') | list == ['Slice=user-1002.slice'] and _dropu | select('match', '^Slice=') | list == ['Slice=user-1002.slice'] }}"]
+      - ['user.slice caps all of CI at the aggregate, under the managed header', "{{ _files['user-aggregate.conf'].splitlines() | reject('match', '^(#|$)') | list == ['[Slice]', 'MemoryAccounting=yes', 'MemoryMax=6612M'] and _files['user-aggregate.conf'].splitlines()[0] == '# ' ~ _runner_host_managed }}"]
+      - ['the cap on all of CI is a user.slice drop-in named after the flavour', "{{ _runner_host_aggregate_dropin == '/etc/systemd/system/user.slice.d/10-' ~ runner_sbin_prefix ~ '-aggregate.conf' }}"]
       - ['the OS keeps its floor', "{{ 'MemoryMin=512M' in _files['protect.conf'].splitlines() }}"]
-      - ['runner 1 runs in the slice, with its own paths and sockets', "{{ ['Slice=' ~ runner_slice, 'ReadWritePaths=' ~ runner_base_dir ~ '/1 /home/' ~ runner_user_prefix ~ '1 /opt/hostedtoolcache-' ~ runner_user_prefix ~ '1 ' ~ _uid, 'Environment=DOCKER_HOST=unix://' ~ _uid ~ '/docker.sock', 'Environment=XDG_RUNTIME_DIR=' ~ _uid, 'CPUWeight=100', 'IOWeight=100'] | difference(_drop1) | length == 0 }}"]
+      - ['runner 1 runs in its own user slice, with its own paths and sockets', "{{ ['Slice=user-1001.slice', 'ReadWritePaths=' ~ runner_base_dir ~ '/1 /home/' ~ runner_user_prefix ~ '1 /opt/hostedtoolcache-' ~ runner_user_prefix ~ '1 ' ~ _uid, 'Environment=DOCKER_HOST=unix://' ~ _uid ~ '/docker.sock', 'Environment=XDG_RUNTIME_DIR=' ~ _uid, 'CPUWeight=100', 'IOWeight=100'] | difference(_drop1) | length == 0 }}"]
       - ['runner 1, heavy and lifted, may grow to the slice; runner 2 keeps the usual ceiling', "{{ 'MemoryLow=2104M' in _drop1 and 'MemoryMax=6612M' in _drop1 and 'MemoryLow=2104M' in _drop2 and 'MemoryMax=5365M' in _drop2 }}"]
       - ['every job sees the CodeQL budget', "{{ 'Environment=CODEQL_RAM=4564' in _drop1 and 'Environment=CODEQL_RAM=4564' in _drop2 }}"]
       - ['a trusted runner keeps its own tool cache', "{{ ('Environment=AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache-' ~ runner_user_prefix ~ '2') in _drop2 }}"]

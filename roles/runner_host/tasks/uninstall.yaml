@@ -112,6 +112,7 @@
     state: 'absent'
   loop: >-
     {{ [_runner_host_systemd_dir ~ '/system.slice.d/10-' ~ runner_sbin_prefix ~ '-protect.conf',
+        _runner_host_aggregate_dropin,
         _runner_host_systemd_dir ~ '/' ~ runner_slice,
         _runner_host_systemd_dir ~ '/' ~ runner_unit ~ '@.service',
         _runner_host_systemd_dir ~ '/' ~ runner_sbin_prefix ~ '-janitor.service',
