@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.3] - 2026-12-16
+
+### Fixed
+
+- fixed the memory policy so that one cap holds all of CI: each runner unit now runs in its own user's slice, where its bare steps and its rootless containers share one per-runner budget, and a new `user.slice` drop-in (`10-<sbin>-aggregate.conf`) caps every runner and every container together, where before only the runner units were capped in aggregate and CI could use that cap plus every runner's container ceiling, which on 12 GB, 6 vCPU hosts running two or three runners let the global OOM killer take processes of jobs on other runners; a converge applies the new cap at once and moves each runner at its next restart, the old runner slice (`gha.slice`, `azp.slice`) keeps capping a runner until then and is empty once every runner has restarted, to be removed in a later release, and `verify` and `diagnose` now report each runner's slice and `user.slice`'s cap
+- fixed three checks of the admin tool that piped `id -nG` and `modinfo` into `grep -q` under `pipefail`: an early match could end the writer with SIGPIPE and fail the check, which ShellCheck 0.12 reports as SC2337
+
 ## [1.1.2] - 2026-12-09
 
 ### Changed
