@@ -1,3 +1,0 @@
-kind: 'Fixed'
-body: 'fixed three checks of the admin tool that piped `id -nG` and `modinfo` into `grep -q` under `pipefail`: an early match could end the writer with SIGPIPE and fail the check, which ShellCheck 0.12 reports as SC2337'
-time: '2026-12-12T20:37:20.260793011Z'
