@@ -1,0 +1,43 @@
+---
+- name: "Work out the registrations: {{ registrations_case.name }}"
+  block:
+    - name: "Check and work out the registrations: {{ registrations_case.name }}"
+      ansible.builtin.include_tasks: "{{ runner_github_tasks }}/registrations.yaml"
+      vars:
+        runner_github_more_registrations: "{{ registrations_case.more }}"
+        runner_github_scope: "{{ registrations_case.main_scope | default('org') }}"
+        runner_github_org: "{{ registrations_case.main_org | default('your-org') }}"
+        runner_github_repo: "{{ registrations_case.main_repo | default('') }}"
+        runner_github_labels: 'self-hosted,linux,x64,internal'
+        runner_count_resolved: "{{ registrations_case.count | default(6) }}"
+        runner_github_pat: "{{ registrations_case.main_pat | default('') }}"
+        _runner_github_stored_main: "{{ registrations_case.stored_main | default('') }}"
+        _runner_github_stored_more: "{{ registrations_case.stored_more | default(false) }}"
+
+    - name: "Compare what was worked out: {{ registrations_case.name }}"
+      ansible.builtin.set_fact:
+        test_results: "{{ test_results + [('  ok  ' if _passed else 'FAIL  ') ~ registrations_case.name ~ ('' if _passed else ': ' ~ _why)] }}"
+      vars:
+        _got: "{{ _runner_github_registrations | map('dict2items') | map('rejectattr', 'key', 'equalto', 'index') | map('items2dict') | list }}"
+        # A PAT must never enter a fact, which -v would print.
+        _leaked: "{{ 'fixture-token-placeholder' in ((_runner_github_more_entries | string) ~ (_runner_github_registrations | string)) }}"
+        _passed: "{{ registrations_case.refused is not defined and _got == registrations_case.registrations and not _leaked
+                      and _runner_github_main_runners == registrations_case.kept | default(_runner_github_main_runners) }}"
+        _why: >-
+          {{ ('expected a refusal naming ' ~ registrations_case.refused ~ ', but it was accepted')
+             if registrations_case.refused is defined
+             else 'a PAT is in a fact' if _leaked
+             else 'expected ' ~ (registrations_case.registrations | string) ~ ', got ' ~ (_got | string) ~ ', the main one keeping ' ~ (_runner_github_main_runners | string) }}
+
+  rescue:
+    - name: "Compare the refusal: {{ registrations_case.name }}"
+      ansible.builtin.set_fact:
+        test_results: "{{ test_results + [('  ok  ' if _passed else 'FAIL  ') ~ registrations_case.name ~ ('' if _passed else ': ' ~ _why)] }}"
+      vars:
+        # A looped check fails with each failed item's message in results.
+        _msg: >-
+          {{ ([ansible_failed_result.msg | default('')]
+              + (ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list)) | join(' ') }}
+        _passed: "{{ registrations_case.refused is defined and registrations_case.refused in _msg }}"
+        _why: "expected {{ ('a refusal naming ' ~ registrations_case.refused) if registrations_case.refused is defined else 'no refusal' }}, got: {{ _msg }}"

@@ -158,7 +158,7 @@
 - name: 'Report what was left in place'
   ansible.builtin.debug:
     msg: >-
-      {{ ['left in place: ' ~ runner_config_dir ~ (' (contains the admin PAT)' if runner_flavor == 'github' else '')
+      {{ ['left in place: ' ~ runner_config_dir ~ (' (contains the admin PAT, and the PAT of each further registration)' if runner_flavor == 'github' else '')
           ~ '. Remove it with: rm -rf ' ~ runner_config_dir,
           'left in place: ' ~ _runner_host_state_dir ~ ' (the sudoers drop-ins de-privileging moved aside, and the wipe marker)']
          + (['left in place: /swapfile and its /etc/fstab entry'] if _runner_host_uninstall_swap.stat.exists else []) }}

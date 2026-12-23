@@ -6,7 +6,7 @@
     _runner_host_current_slice: "{{ lowered_case.slice }}"
     _runner_host_current_aggregate: "{{ lowered_case.aggregate_now | default('') }}"
     runner_instances: "{{ lowered_case.instances }}"
-    runner_rp_fair: "{{ lowered_case.fair }}"
+    runner_rp_fairs: "{{ lowered_case.fairs | default([lowered_case.fair | default(0)] * lowered_case.ceilings | length) }}"
     runner_rp_ceilings: "{{ lowered_case.ceilings }}"
     runner_rp_aggregate: "{{ lowered_case.aggregate }}"
 

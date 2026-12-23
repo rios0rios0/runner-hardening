@@ -1,0 +1,3 @@
+kind: 'Added'
+body: 'added `runner_memory_limits`, a map from a runner number to MB that holds that runner and its containers to a memory limit of its own, below `runner_slice_ceiling`, its guaranteed share and the `CODEQL_RAM` its jobs see, so a runner added to a host never takes the memory of the others; the runners without a limit share what it gives up'
+time: '2026-12-23T00:38:08.350166329Z'

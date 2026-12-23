@@ -1,0 +1,3 @@
+kind: 'Added'
+body: 'added `runner_github_more_registrations`, which gives chosen runners of each host to a further organisation or repository with that organisation''s own admin PAT, so a company with two organisations can build on the same hosts; `gha-jitconfig`, `gha-jitreap`, the janitor and `gha-admin verify`, `diagnose` and `reap` each use the registration and PAT of the runner at hand, and `playbooks/rotate_github_pat.yaml` takes `runner_github_rotate_registration` to rotate one of those PATs'
+time: '2026-12-23T00:25:41.996824121Z'

@@ -27,7 +27,10 @@
       set _ = out.append('  ' ~ runner_unit ~ '@' ~ n ~ ' (' ~ runner_user_prefix ~ n ~ '): '
         ~ s.ActiveState | default('?') ~ '/' ~ s.SubState | default('?')
         ~ ', ' ~ s.UnitFileState | default('?')
-        ~ ', >= ' ~ runner_rp_fair ~ ' MB guaranteed, up to ' ~ runner_rp_ceilings[n - 1] ~ ' MB'
+        ~ ', >= ' ~ runner_rp_fairs[n - 1] ~ ' MB guaranteed, up to ' ~ runner_rp_ceilings[n - 1] ~ ' MB'
+        ~ ((' (runner_memory_limits: ' ~ _runner_host_rp_limits[n | string] ~ ' MB'
+            ~ ((', CODEQL_RAM=' ~ runner_rp_codeqls[n - 1] ~ ' MB') if runner_rp_codeqls[n - 1] | string | length > 0 else '')
+            ~ ')') if n | string in _runner_host_rp_limits else '')
         ~ (', heavy' if n <= (_runner_host_rp_heavy | int) else '')) %}{% endfor %}{{ out }}
     _lines: >-
       {{ [runner_count_resolved ~ ' ephemeral ' ~ _noun ~ '(s) on ' ~ ansible_facts['hostname'] | default(inventory_hostname)

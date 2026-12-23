@@ -404,7 +404,7 @@ it_checks_the_token_file_and_asks_github_with_the_token_in_a_file() {
   # token never reaches curl's command line
   assert_contains "should fail a token file that is not 0600 root:root" "$out" "PAT file permissions are wrong"
   assert_eq "should return non-zero for it" "1" "$rc"
-  assert_contains "should still ask GitHub, and say when it cannot" "$out" "could not list runners (HTTP 000)"
+  assert_contains "should still ask GitHub, and say when it cannot" "$out" "could not list runners at your-org (HTTP 000)"
   assert_contains "should pass the token as a header file" "$calls" "-H @"
   assert_not_contains "should never put the token on curl's command line" "$calls" "$TOKEN"
 }
@@ -528,5 +528,358 @@ it_counts_only_this_hosts_runners_in_verify() {
   assert_eq "should count only this host's online runners" "1" "$online"
 }
 it_counts_only_this_hosts_runners_in_verify
+
+echo
+echo "further registrations"
+
+SECOND_TOKEN="fixture-token-placeholder-second"
+
+# second_registration [<runners>] - runner_github_more_registrations as the role
+# writes it on the box: runner 2 (or <runners>) given to second-org, with its
+# own labels and its own PAT, in the root-only directory beside env and pat,
+# and the box's other runners kept by the main registration
+second_registration() {
+  local d="$BOX/etc/github-runner/registrations"
+  mkdir -p "$d"
+  cat > "$d/second-org.env" <<EOF
+GHA_SCOPE="org"
+GHA_ORG="second-org"
+GHA_REPO=""
+GHA_GROUP_ID="4"
+GHA_LABELS="self-hosted,linux,x64,second"
+GHA_RUNNERS="${1:-2}"
+EOF
+  printf '%s' "$SECOND_TOKEN" > "$d/second-org.pat"
+  local n kept=""
+  for n in 1 2 3; do [[ "${1:-2}" == "$n" ]] || kept+="${n} "; done
+  printf 'GHA_RUNNERS="%s"\n' "${kept% }" > "$d/main"
+  chmod 0700 "$d"; chmod 0600 "$d/main" "$d/second-org.env" "$d/second-org.pat"
+}
+
+# api_that_mints - a stand-in curl that also records the token each request
+# carried (read from its -H @file, the way curl reads it), and answers a JIT
+# request the way GitHub does: a single-use config and the registration's id
+api_that_mints() {
+  cat > "$BOX/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+state="${STANDIN_STATE:?}"
+printf 'curl %s\n' "$*" >> "${state}/curl.log"
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "-H" && "$a" == @* ]]; then
+    sed -n 's/^Authorization: Bearer //p' "${a#@}" >> "${state}/tokens.log"
+  fi
+  prev="$a"
+done
+if [[ "$*" == *generate-jitconfig* ]]; then
+  printf '{"encoded_jit_config":"fixture-jit-placeholder","runner":{"id":42}}'
+  exit 0
+fi
+exit 7
+EOF
+  chmod 0755 "$BOX/bin/curl"
+}
+
+# mint_as_root <n> -> gha-jitconfig's own main for runner <n>, with the one
+# root-only step, handing the registration to the runner's group, skipped
+mint_as_root() {
+  (
+    . "${GITHUB_FILES}/gha-jitconfig.sh"
+    ensure_root_dir() { mkdir -p "$1"; }
+    chown() { :; }
+    main "$1"
+  )
+}
+
+it_mints_each_runner_at_its_own_registration_with_its_own_token() {
+  # given a box whose runner 2 is given to second-org, and an API that answers
+  if ! command -v jq >/dev/null; then
+    printf 'skip  minting at a further registration: jq is not installed\n'; return
+  fi
+  new_box; github_config; second_registration; api_that_mints
+
+  # when runners 1 and 2 start
+  local rc1=0 rc2=0 calls tokens
+  mint_as_root 1 >/dev/null 2>&1 || rc1=$?
+  mint_as_root 2 >/dev/null 2>&1 || rc2=$?
+  calls=$(cat "$BOX/state/curl.log" 2>/dev/null); tokens=$(cat "$BOX/state/tokens.log" 2>/dev/null)
+
+  # then runner 1 registers at the main organisation with the main token, and
+  # runner 2 at second-org, in its group, with its labels and its own token;
+  # each records where it was minted, for its stop to delete it there
+  assert_eq "should start both runners" "0 0" "${rc1} ${rc2}"
+  assert_contains "should register runner 1 at the main organisation" "$(sed -n 1p <<<"$calls")" "/orgs/your-org/actions/runners/generate-jitconfig"
+  assert_contains "should register runner 2 at its further registration" "$(sed -n 2p <<<"$calls")" "/orgs/second-org/actions/runners/generate-jitconfig"
+  assert_eq "should send each organisation only its own token" "${TOKEN}|${SECOND_TOKEN}" "$(paste -sd'|' <<<"$tokens")"
+  assert_contains "should register runner 2 in its own runner group" "$(sed -n 2p <<<"$calls")" '"runner_group_id":4'
+  assert_contains "should register runner 2 with its own labels" "$(sed -n 2p <<<"$calls")" '"labels":["self-hosted","linux","x64","second"]'
+  assert_contains "should name runner 2 after the host, as any other" "$(sed -n 2p <<<"$calls")" '"name":"build-01-2-'
+  assert_eq "should record where each registration was minted" "|second-org" \
+    "$(cat "$BOX/run/gha-runner/1.reg" 2>/dev/null)|$(cat "$BOX/run/gha-runner/2.reg" 2>/dev/null)"
+  assert_not_contains "should never put a token on curl's command line" "$calls" "fixture-token-placeholder"
+}
+it_mints_each_runner_at_its_own_registration_with_its_own_token
+
+it_keeps_heavy_on_runner_1_whatever_its_registration() {
+  # given runner 1, the heavy one, given to second-org
+  if ! command -v jq >/dev/null; then
+    printf 'skip  heavy at a further registration: jq is not installed\n'; return
+  fi
+  new_box; github_config; second_registration 1; api_that_mints
+
+  # when runners 1 and 2 start
+  mint_as_root 1 >/dev/null 2>&1; mint_as_root 2 >/dev/null 2>&1
+  local calls; calls=$(cat "$BOX/state/curl.log" 2>/dev/null)
+
+  # then the heavy label follows runner 1 to second-org, and runner 2 at the
+  # main organisation does not take it
+  assert_contains "should register runner 1 at second-org with the heavy label" "$(sed -n 1p <<<"$calls")" '"second","heavy"]'
+  assert_contains "should register runner 2 at the main organisation" "$(sed -n 2p <<<"$calls")" "/orgs/your-org/"
+  assert_not_contains "should not label runner 2 heavy" "$(sed -n 2p <<<"$calls")" '"heavy"'
+}
+it_keeps_heavy_on_runner_1_whatever_its_registration
+
+it_refuses_a_further_registration_without_its_own_token() {
+  # given runner 2 given to second-org, whose PAT file is missing
+  new_box; github_config; second_registration; api_that_mints
+  rm -f "$BOX/etc/github-runner/registrations/second-org.pat"
+
+  # when runner 2 starts
+  local out rc=0
+  out=$(mint_as_root 2 2>&1) || rc=$?
+
+  # then it fails, naming the registration, and asks GitHub nothing: the main
+  # token is another organisation's and is never sent in its place
+  assert_eq "should fail the start" "1" "$rc"
+  assert_contains "should name the registration that has no token" "$out" "no admin PAT for the registration second-org (runner 2)"
+  assert_eq "should not reach GitHub with any token" "no" "$(exists "$BOX/state/curl.log")"
+  assert_eq "should leave no registration behind" "no" "$(exists "$BOX/run/gha-runner/2.jit")"
+}
+it_refuses_a_further_registration_without_its_own_token
+
+it_never_falls_back_to_the_main_registration_when_files_are_missing_or_partial() {
+  # given runner 2 given to second-org, on a box where a converge stopped half
+  # way: once its env file is gone, once it lacks the organisation, and once
+  # two registrations are exchanging runners and neither names it yet
+  local d out rc calls="" gone partial between
+  new_box; github_config; second_registration; api_that_mints
+  d="$BOX/etc/github-runner/registrations"
+
+  # when runner 2 starts in each state
+  rm -f "$d/second-org.env"
+  rc=0; out=$(mint_as_root 2 2>&1) || rc=$?; gone="${rc} ${out}"
+  second_registration; sed -i '/^GHA_ORG=/d' "$d/second-org.env"
+  rc=0; out=$(mint_as_root 2 2>&1) || rc=$?; partial="${rc} ${out}"
+  second_registration; sed -i 's/^GHA_RUNNERS=.*/GHA_RUNNERS="3"/' "$d/second-org.env"
+  rc=0; out=$(mint_as_root 2 2>&1) || rc=$?; between="${rc} ${out}"
+  calls=$(cat "$BOX/state/curl.log" 2>/dev/null)
+
+  # then it fails each time, saying which files to look at, and no organisation
+  # is asked for anything: not the main one, and not with either token
+  assert_contains "should refuse a runner whose env file is gone" "$gone" "1 "
+  assert_contains "should say no registration names it" "$gone" "runner 2 is given to no registration"
+  assert_contains "should refuse an env file without its organisation, by name" "$partial" "given to the registration second-org, which has no complete configuration"
+  assert_contains "should refuse a runner between two registrations" "$between" "runner 2 is given to no registration"
+  assert_eq "should ask GitHub nothing" "" "$calls"
+}
+it_never_falls_back_to_the_main_registration_when_files_are_missing_or_partial
+
+it_registers_with_what_is_stored_after_the_backoff_not_before() {
+  # given runner 2 at second-org, waiting out a backoff while a converge moves
+  # it to the main registration and a rotation replaces the main PAT
+  if ! command -v jq >/dev/null; then
+    printf 'skip  registering after the backoff: jq is not installed\n'; return
+  fi
+  new_box; github_config; second_registration; api_that_mints
+
+  # when its wait ends
+  (
+    . "${GITHUB_FILES}/gha-jitconfig.sh"
+    ensure_root_dir() { mkdir -p "$1"; }
+    chown() { :; }
+    wait_out_backoff() { second_registration 3; printf '%s-rotated' "$TOKEN" > "$BOX/etc/github-runner/pat"; }
+    main 2
+  ) >/dev/null 2>&1
+
+  # then it registers where it belongs now, with the token stored now
+  assert_contains "should register at the main organisation" "$(cat "$BOX/state/curl.log" 2>/dev/null)" "/orgs/your-org/"
+  assert_eq "should use the rotated token" "${TOKEN}-rotated" "$(cat "$BOX/state/tokens.log" 2>/dev/null)"
+}
+it_registers_with_what_is_stored_after_the_backoff_not_before
+
+it_keeps_no_id_it_cannot_place() {
+  # given runner 2 at second-org, and a run directory where the record of the
+  # place cannot be written
+  if ! command -v jq >/dev/null; then
+    printf 'skip  an id without its place: jq is not installed\n'; return
+  fi
+  new_box; github_config; second_registration; api_that_mints
+  mkdir -p "$BOX/run/gha-runner/2.reg"
+
+  # when runner 2 registers
+  mint_as_root 2 >/dev/null 2>&1
+
+  # then no id is kept: its stop would take it for the main organisation's
+  assert_eq "should keep no id without its place" "no" "$(exists "$BOX/run/gha-runner/2.id")"
+}
+it_keeps_no_id_it_cannot_place
+
+# reap_as_root <n> -> gha-jitreap's own main for runner <n>
+reap_as_root() {
+  (
+    . "${GITHUB_FILES}/gha-jitreap.sh"
+    ensure_root_dir() { mkdir -p "$1"; }
+    main "$1"
+  )
+}
+
+it_deletes_a_registration_where_it_was_minted() {
+  # given runner 2 at the end of a cycle minted at second-org, runner 3 at the
+  # end of one minted before further registrations existed (no record), and
+  # runner 1 at the end of one minted at a registration since removed
+  new_box; github_config; second_registration 3; api_that_mints
+  local r="$BOX/run/gha-runner"
+  printf '201' > "$r/2.id"; printf 'second-org\n' > "$r/2.reg"
+  printf '301' > "$r/3.id"
+  printf '101' > "$r/1.id"; printf 'gone-org\n' > "$r/1.reg"
+
+  # when each one's ExecStopPost runs, after a converge moved runner 2 back to
+  # the main registration and gave runner 3 to second-org
+  reap_as_root 2 >/dev/null 2>&1; reap_as_root 3 >/dev/null 2>&1; reap_as_root 1 >/dev/null 2>&1
+  local calls tokens
+  calls=$(cat "$BOX/state/curl.log" 2>/dev/null); tokens=$(cat "$BOX/state/tokens.log" 2>/dev/null)
+
+  # then each registration is deleted where it was minted, with that place's
+  # token; one whose registration is gone is left, never tried with the main
+  # token; and every marker goes
+  assert_contains "should delete runner 2's at second-org, where it was minted" "$(sed -n 1p <<<"$calls")" "/orgs/second-org/actions/runners/201"
+  assert_contains "should delete runner 3's unrecorded one at the main organisation" "$(sed -n 2p <<<"$calls")" "/orgs/your-org/actions/runners/301"
+  assert_eq "should send each place only its own token" "${SECOND_TOKEN}|${TOKEN}" "$(paste -sd'|' <<<"$tokens")"
+  assert_not_contains "should not try a removed registration's with another token" "$calls" "/101"
+  assert_eq "should remove every marker" "no no no" "$(exists "$r/1.reg") $(exists "$r/2.reg") $(exists "$r/1.id")"
+}
+it_deletes_a_registration_where_it_was_minted
+
+it_gives_every_runner_no_entry_names_to_the_main_registration() {
+  # given a box with no further registration, and one whose runner 2 is given away
+  new_box; github_config
+  local none given of2 of3
+  none=$(vendor_probe 'gh_runners_of ""; gh_registrations; echo end')
+  second_registration
+  given=$(vendor_probe 'gh_runners_of ""; gh_runners_of second-org')
+  of2=$(vendor_probe 'gh_registration_of 2'); of3=$(vendor_probe 'gh_registration_of 3')
+
+  # then with none, every runner is the main registration's, as before; with
+  # one, runner 2 is second-org's and the others stay where they were
+  assert_eq "should give every runner to the main registration without further ones" $'1 2 3\nend' "$none"
+  assert_eq "should take runner 2 from the main registration only" $'1 3\n2' "$given"
+  assert_eq "should look runner 2 up at second-org, and runner 3 nowhere else" "second-org|" "${of2}|${of3}"
+}
+it_gives_every_runner_no_entry_names_to_the_main_registration
+
+it_checks_every_registration_in_verify_and_the_janitor() {
+  # given runner 2 given to second-org, and an API the box cannot reach
+  new_box; github_config; second_registration; api_that_mints
+
+  # when verify and the janitor run, then verify once more with second-org's PAT gone
+  local out jan rc=0 gone grc=0 pairs wrong
+  out=$(vendor_probe 'vendor_verify' 2>&1) || rc=$?
+  jan=$(vendor_probe 'log() { echo "$*"; }; vendor_janitor' 2>&1)
+  # Each request beside the token it carried: one line in each log per request.
+  pairs=$(paste -d' ' <(grep -o '/orgs/[a-z-]*/' "$BOX/state/curl.log") "$BOX/state/tokens.log")
+  wrong=$(grep -vxE "/orgs/your-org/ ${TOKEN}|/orgs/second-org/ ${SECOND_TOKEN}" <<<"$pairs")
+  rm -f "$BOX/etc/github-runner/registrations/second-org.pat"
+  gone=$(vendor_probe 'vendor_verify' 2>&1) || grc=$?
+
+  # then each registration is asked about with its own token, each check names
+  # where it looked, and a further registration without its PAT fails verify
+  # by name
+  assert_contains "should ask about the main registration" "$out" "could not list runners at your-org (HTTP 000)"
+  assert_contains "should ask about the further registration" "$out" "could not list runners at second-org (HTTP 000)"
+  assert_contains "should check the main PAT in the janitor" "$jan" "check the admin PAT for your-org"
+  assert_contains "should check the further PAT in the janitor" "$jan" "check the admin PAT for second-org"
+  assert_eq "should send each place only its own token" "" "$wrong"
+  assert_contains "should have asked the main organisation" "$pairs" "/orgs/your-org/ ${TOKEN}"
+  assert_contains "should have asked second-org" "$pairs" "/orgs/second-org/ ${SECOND_TOKEN}"
+  assert_contains "should fail a further registration with no PAT, by name" "$gone" "no admin PAT for the registration second-org"
+  assert_eq "should return non-zero for it" "1" "$grc"
+}
+it_checks_every_registration_in_verify_and_the_janitor
+
+it_reaps_at_every_registration() {
+  # given runner 2 given to second-org, and an API the box cannot reach
+  new_box; github_config; second_registration; api_that_mints
+
+  # when reap runs
+  local out; out=$(vendor_probe 'head1() { echo "$*"; }; vendor_reap' 2>&1)
+
+  # then it looks for leaked registrations at both places
+  assert_contains "should look at the main organisation" "$out" "could not list runners at your-org"
+  assert_contains "should look at the further registration" "$out" "could not list runners at second-org"
+}
+it_reaps_at_every_registration
+
+it_asks_before_it_reaps_at_every_registration() {
+  # given one leaked registration at each organisation, and somebody at the
+  # terminal who refuses both deletions
+  if ! command -v jq >/dev/null; then
+    printf 'skip  asking before a reap: jq is not installed\n'; return
+  fi
+  new_box; github_config; second_registration
+  cat > "$BOX/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+printf 'curl %s\n' "$*" >> "${STANDIN_STATE:?}/curl.log"
+while (( $# )); do [[ "$1" == "-o" ]] && out="$2"; shift; done
+printf '{"runners":[{"id":7,"name":"build-01-2-1000000000","status":"offline"}]}' > "$out"
+printf 200
+EOF
+  chmod 0755 "$BOX/bin/curl"
+
+  # when reap asks, its answers read from stdin as confirm reads a terminal's
+  local out
+  out=$(printf 'first\nsecond\n' | vendor_probe 'head1() { :; }
+    confirm() { local a; read -r a; echo "answered: ${a}"; return 1; }; vendor_reap' 2>&1)
+
+  # then each question reaches the person, and nothing is deleted
+  assert_contains "should ask about the main registration" "$out" "answered: first"
+  assert_contains "should ask about the further one, not answer for itself" "$out" "answered: second"
+  assert_not_contains "should delete nothing that was refused" "$(cat "$BOX/state/curl.log")" "DELETE"
+}
+it_asks_before_it_reaps_at_every_registration
+
+it_warns_about_a_runner_still_registered_where_it_was() {
+  # given runners 1 and 2 registered at the main organisation before a converge
+  # that gave runner 2 to second-org and failed before it restarted anything
+  new_box; github_config; second_registration
+  local r="$BOX/run/gha-runner" out
+  printf '101' > "$r/1.id"; printf '\n' > "$r/1.reg"
+  printf '201' > "$r/2.id"; printf '\n' > "$r/2.reg"
+
+  # when verify looks at them
+  out=$(vendor_probe 'gh_verify_moved' 2>&1)
+
+  # then it names runner 2 only, and how to move it now
+  assert_contains "should name the runner that has not moved" "$out" "runner 2 is still registered at the main registration, not second-org"
+  assert_contains "should say how to move it" "$out" "restart-idle"
+  assert_not_contains "should leave runner 1 alone" "$out" "runner 1"
+}
+it_warns_about_a_runner_still_registered_where_it_was
+
+it_shows_where_each_runner_registers_in_diagnose() {
+  # given runner 2 given to second-org
+  new_box; github_config; second_registration
+
+  # when diagnose shows runners 1 and 2, and the host
+  local one two host
+  one=$(vendor_probe 'vendor_diagnose 1'); two=$(vendor_probe 'vendor_diagnose 2'); host=$(vendor_probe 'vendor_diagnose')
+
+  # then each names its registration and its PAT file, and the host lists both
+  assert_contains "should show runner 1 at the main organisation" "$one" "registers at: your-org"
+  assert_contains "should show runner 2 at second-org" "$two" "registers at: second-org (registration second-org)"
+  assert_contains "should show runner 2's own PAT file" "$two" "its PAT : 600"
+  assert_contains "should list the main registration's runners" "$host" "runners: 1 3"
+  assert_contains "should list the further registration's runners" "$host" "runners: 2"
+}
+it_shows_where_each_runner_registers_in_diagnose
 
 finish

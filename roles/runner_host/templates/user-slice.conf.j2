@@ -11,6 +11,6 @@
 # The runner unit and the containers rootless Docker starts both land here.
 CPUWeight=100
 IOWeight=100
-MemoryLow={{ runner_rp_fair }}M
+MemoryLow={{ runner_rp_fairs[(_runner_host_n | int) - 1] }}M
 MemoryMax={{ runner_rp_ceilings[(_runner_host_n | int) - 1] }}M
 TasksMax=8192

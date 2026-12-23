@@ -48,10 +48,13 @@ on its own; its `main.yaml` only fails with a pointer to the vendor roles.
 ```
 runner_github | runner_azure_devops  tasks/main.yaml
   1. set_fact the flavour (the table below)
-  2. vendor validation and credential handling (GitHub: check the PAT, write /etc/github-runner/pat)
+  2. vendor validation and credential handling (GitHub: work out the count early with runner_host's
+     pure count.yaml, check runner_memory_limits and runner_github_more_registrations against it,
+     check every PAT given,
+     then write /etc/github-runner/pat and each further registration's)
   3. include_role runner_host, tasks_from: prepare
        preflight asserts: Ubuntu, x86_64, kernel >= 5.11, cgroup v2, runner_host_dedicated
-       → resolve the count → lib.sh and <sbin>-admin, early, so `audit` runs on a first install
+       → resolve the count, check runner_memory_limits against it → lib.sh and <sbin>-admin, early, so `audit` runs on a first install
        → legacy units (runner_legacy_unit_globs): wait out their job, stop, disable, remove; keep their dirs
        → de-privilege runner_old_users → one-time wipe (marker /var/lib/runner-hardening/wiped)
        → prerequisites → swap → per-instance users, runner_home_seed, rootless Docker
@@ -74,7 +77,11 @@ runner_github | runner_azure_devops  tasks/main.yaml
 `runner_rp_aggregate`, `runner_rp_sysmin`, `runner_rp_codeql`,
 `runner_rp_ceilings`) are the shell installer's `compute_resource_policy`,
 `codeql_ram_budget` and `runner_ceiling`, ported; `test/ansible/policy.yaml`
-pins them, case by case, to the numbers that arithmetic produced.
+pins them, case by case, to the numbers that arithmetic produced. The drop-ins
+take each runner's numbers from the lists: `runner_rp_ceilings`,
+`runner_rp_fairs` and `runner_rp_codeqls`, which repeat the one ceiling, fair
+share and CodeQL budget for every runner until `runner_memory_limits` cuts one.
+Without that variable every rendered file must stay byte for byte the same.
 
 ### The flavour is data
 
@@ -110,12 +117,12 @@ those read. The table names each script by its installed path; `<sbin>` is
 | Installed as                                             | Source                                         | Role |
 |----------------------------------------------------------|------------------------------------------------|------|
 | `/usr/local/lib/runner-hardening/lib.sh`                 | `roles/runner_host/files/lib.sh`               | sourced by every runtime script: the shared functions, among them `load_host_env`, `runner_trusted`, `read_untrusted`, `runner_user`, `runner_dir`, `unit_of`, `runner_busy`, `existing_instances`, `as_runner`, `restart_backoff_delay`, `cycle_ran_a_job`, `runner_state_between_jobs`, `log`/`ok`/`warn`/`err` |
-| `/usr/local/lib/runner-hardening/vendor.sh`              | `roles/runner_github/files/vendor.sh`, `roles/runner_azure_devops/files/vendor.sh` | optional hooks, called only when `declare -F` finds them: `vendor_verify`, `vendor_diagnose`, `vendor_reap`, `vendor_janitor` (GitHub: orphan reap, PAT expiry), `vendor_registered` |
+| `/usr/local/lib/runner-hardening/vendor.sh`              | `roles/runner_github/files/vendor.sh`, `roles/runner_azure_devops/files/vendor.sh` | optional hooks, called only when `declare -F` finds them: `vendor_verify`, `vendor_diagnose`, `vendor_reap`, `vendor_janitor` (GitHub: orphan reap, PAT expiry, each at every registration), `vendor_registered`. GitHub's also holds the registration lookup (`gh_load`, `gh_registration_of`, `gh_runners_of`), which `gha-jitconfig` and `gha-jitreap` source through `load_vendor` |
 | `/usr/local/sbin/<sbin>-diskguard`                       | `roles/runner_host/files/runner-diskguard.sh`  | root-only; before each job, frees that runner's caches under disk pressure, or resets it in full when `trust=untrusted` |
 | `/usr/local/sbin/<sbin>-janitor` + timer                 | `roles/runner_host/files/runner-janitor.sh`    | daily Docker trim, measured on the homes' filesystem, and health check, then `vendor_janitor` |
 | `/usr/local/sbin/<sbin>-reboot-if-idle` + timer          | `roles/runner_host/files/runner-reboot-if-idle.sh` | reboots only 02:00–05:00, and only when no runner is busy (`runner_busy`: no worker in any runner unit's cgroup), at two looks 2 s apart. No PAT, so the same on both flavours |
 | `/usr/local/sbin/<sbin>-admin`                           | `roles/runner_host/files/runner-admin.sh`      | the on-box modes: `verify`, `diagnose`, `audit`, `reap`, `sandbox-probe`/`-relax`/`-off`, `drain [n…]`, `undrain [n…]`, `restart-idle`, `busy <n>`, `instances`; the global `--yes` answers every question |
-| `/usr/local/sbin/gha-jitconfig`, `gha-jitreap`           | `roles/runner_github/files/gha-jitconfig.sh`, `gha-jitreap.sh` | root-only; wait out any backoff and mint one single-use JIT config, adding `heavy` for runners 1..`GHA_HEAVY_RUNNERS`; count job-less cycles and delete the registration |
+| `/usr/local/sbin/gha-jitconfig`, `gha-jitreap`           | `roles/runner_github/files/gha-jitconfig.sh`, `gha-jitreap.sh` | root-only; wait out any backoff and mint one single-use JIT config at the runner's registration, with that registration's PAT, adding `heavy` for runners 1..`GHA_HEAVY_RUNNERS`; count job-less cycles and delete the registration where it was minted (`<n>.reg`) |
 | `/usr/local/libexec/runner-hardening/gha-run-ephemeral`  | `roles/runner_github/files/gha-run-ephemeral.sh` | `0755` root, outside the tree a job can write; hands `run.sh` the JIT config in `ACTIONS_RUNNER_INPUT_JITCONFIG`, never on its command line, runs exactly one job, and on a stop waits for `run.sh` to finish before it cleans up |
 | `/usr/local/sbin/azp-cycle`, `azp-register`              | `roles/runner_azure_devops/files/azp-cycle.sh`, `azp-register.sh` | root-only; the backoff before a cycle and the job-less count after it; registration as root (`AGENT_ALLOW_RUNASROOT=1`) in a pristine, root-owned unpack, the PAT in `VSTS_AGENT_INPUT_TOKEN`, then the tree handed to `azp<n>`; removal through the REST API by the ids in `/var/lib/runner-hardening/azp/<n>.json` |
 | `/usr/local/libexec/runner-hardening/azp-run-once`       | `roles/runner_azure_devops/files/azp-run-once.sh` | `./run.sh --once` as the agent user |
@@ -183,11 +190,13 @@ run-helper sets to 0 even on a terminated error.
 | `/var/cache/runner-hardening/`          | the downloads behind `runner_extra_binaries`, root-only            |
 | `/etc/github-runner/env`                | the GitHub answers (`GHA_*`), in the installer's exact format      |
 | `/etc/github-runner/pat`                | the admin PAT, `0600 root:root`, never readable by a job           |
+| `/etc/github-runner/registrations/<name>.env`, `<name>.pat` | one pair for each `runner_github_more_registrations` entry: its place, group, labels and `GHA_RUNNERS`, and that organisation's admin PAT; both `0600 root:root` in a `0700` directory, which exists only while an entry does |
+| `/etc/github-runner/registrations/main` | the `GHA_RUNNERS` the main registration keeps, on a host with further ones |
 | `/etc/azure-pipelines-agent/env`        | the Azure DevOps settings, `0600`; never a PAT                     |
 | `/opt/actions-runner/<n>`, `/opt/azure-pipelines-agent/<n>` | one instance tree per runner, owned by its user, `0750` |
 | `/home/<prefix><n>`                     | the runner's `$HOME`: package caches, SDKs, the rootless Docker data root; kept between jobs |
 | `/opt/hostedtoolcache-<prefix><n>`      | the runner's private hosted tool cache (`AGENT_TOOLSDIRECTORY` when `trust=internal`) |
-| `/run/gha-runner/<n>.jit`, `<n>.id`     | the current single-use registration and its id; tmpfs, gone on reboot |
+| `/run/gha-runner/<n>.jit`, `<n>.id`, `<n>.reg` | the current single-use registration, its id and the further registration it was minted at (empty: the main one); tmpfs, gone on reboot |
 | `/run/gha-runner/<n>.fails`, `/run/azp-agent/<n>.fails` | cycles in a row that ran no job — drives the restart backoff; tmpfs |
 | `/run/azp-agent/<n>.start`              | written as a cycle starts; the job-less check measures against it |
 | `/run/azp-register.pat`                 | a registration's PAT, root-only, for the length of one task        |
@@ -309,6 +318,20 @@ run-helper sets to 0 even on a terminated error.
   controller to hold the admin token for a machine that already has one: that
   is what lets a re-deploy run with no token on the controller. Azure DevOps
   stores no PAT at all; one is needed only to register or remove an agent.
+  A `runner_github_more_registrations` entry's `pat` behaves the same way,
+  with its own file.
+- **A PAT never goes to the wrong organisation.** Each further registration
+  has its own PAT file, and a runner given to it, the janitor, `verify`, `reap`
+  and `gha-jitreap` use only that file for it. A missing one is an error that
+  names the registration; never add a fallback to the main PAT, which belongs
+  to another organisation. The same goes for the place: with further
+  registrations a runner registers at the main one only when
+  `registrations/main` names it, and `gh_load` clears the main answers before it
+  reads another registration's, so a missing or partial file is an error. The
+  main PAT alone carries no organisation in its name, so `registrations.yaml`
+  refuses a changed main place without `runner_github_pat` on such a host. Without any entry, `/etc/github-runner/env` and
+  `pat` stay byte for byte the installer's and no `registrations/` directory
+  exists; keep it that way.
 - **`reap` and `verify` touch only this host's registrations.** They match a
   registration to this host by its exact runner name or the `<host>-` prefix,
   and spare names minted in the last 5 minutes, so a runner that has just
@@ -418,7 +441,8 @@ These sets live in more than one file and drift silently:
    reporting why, or that ran no case;
 3. `test/ansible/policy.yaml`: the pure task files of `runner_host` — the
    memory policy, the runner count, the surplus instances, the legacy units —
-   against numbers the shell installer's own arithmetic produced;
+   against numbers the shell installer's own arithmetic produced, and
+   `runner_memory_limits`: what it cuts, what it refuses, whom it drains;
 4. `test/ansible/templates.yaml`: renders the unit, slice, drop-ins, timers and
    `host.env` for both flavours into a scratch directory, as non-root, and
    asserts the invariants — the guard's line before the vendor pre lines, and
@@ -432,7 +456,10 @@ These sets live in more than one file and drift silently:
 7. `test/ansible/unpack.yaml`: that each vendor role's unpack options keep its
    0700 staging directory root-only against a package whose `./` entry is
    0775, and that an unpack without `--no-overwrite-dir` does not;
-8. `ansible-playbook --syntax-check` on every `playbooks/*.yaml`.
+8. `test/ansible/registrations.yaml`: what `registrations.yaml` works out from
+   each `runner_github_more_registrations` answer, every answer it refuses,
+   that no PAT enters a fact, and the rendered `env` and registration files;
+9. `ansible-playbook --syntax-check` on every `playbooks/*.yaml`.
 
 `test/runtime/harness.sh` is what every runtime test file sources. It lays out
 a scratch box shaped like a real one (`new_box`), and drives the real scripts

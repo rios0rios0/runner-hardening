@@ -5,9 +5,11 @@
 _runner_github_config_dir: '/etc/github-runner'
 _runner_github_env_file: '/etc/github-runner/env'
 _runner_github_pat_file: '/etc/github-runner/pat'
-# A new PAT is written here first, in the same root-only directory, and then
-# renamed over the stored one.
-_runner_github_pat_staging: '/etc/github-runner/.pat.new'
+# A new PAT is written first to .pat.new in the same root-only directory, and
+# then renamed over the stored one (write_pat.yaml).
+# runner_github_more_registrations: one <name>.env and one <name>.pat each,
+# root-only, beside the installer's two files, which stay as they are.
+_runner_github_registrations_dir: '/etc/github-runner/registrations'
 _runner_github_api: 'https://api.github.com'
 _runner_github_api_version: '2022-11-28'
 _runner_github_download: 'https://github.com/actions/runner/releases/download'

@@ -78,6 +78,29 @@
     _runner_host_uid: 1002
     runner_trust: 'untrusted'
 
+- name: "Work out the policy with runner 1 limited for {{ test_flavor.key }}"
+  ansible.builtin.include_tasks: "{{ runner_host_dir }}/tasks/policy.yaml"
+  vars:
+    runner_count_resolved: 3
+    runner_mem_mb: 7936
+    runner_heavy_runners: 1
+    runner_codeql_ram: 'auto'
+    runner_slice_ceiling: 'heavy'
+    runner_memory_limits: {1: 1536}
+
+- name: "Render the drop-ins of limited runner 1 and of runner 2 of {{ test_flavor.key }}"
+  ansible.builtin.template:
+    src: "{{ runner_host_dir }}/templates/{{ test_dropin[0] }}.j2"
+    dest: "{{ test_dir }}/{{ test_dropin[0] }}-limited-{{ test_dropin[1] }}"
+    mode: '0600'
+  loop: "{{ ['instance.conf', 'user-slice.conf'] | product([1, 2]) | list }}"
+  loop_control:
+    loop_var: 'test_dropin'
+  vars:
+    _runner_host_n: "{{ test_dropin[1] }}"
+    _runner_host_uid: "{{ 1000 + test_dropin[1] }}"
+    runner_trust: 'internal'
+
 - name: "Render the host configuration of {{ test_flavor.key }}"
   ansible.builtin.template:
     src: "{{ runner_host_dir }}/templates/host.env.j2"
@@ -112,6 +135,10 @@
     - 'instance.conf-untrusted'
     - 'user-slice.conf-1'
     - 'user-slice.conf-2'
+    - 'instance.conf-limited-1'
+    - 'instance.conf-limited-2'
+    - 'user-slice.conf-limited-1'
+    - 'user-slice.conf-limited-2'
     - 'host.env'
   loop_control:
     loop_var: 'test_rendered'
@@ -154,6 +181,7 @@
     _drop2: "{{ _files['instance.conf-2'].splitlines() }}"
     _dropu: "{{ _files['instance.conf-untrusted'].splitlines() }}"
     _uid: '/run/user/1001'
+    _memory: '^(Memory(Low|Max)=|Environment=CODEQL_RAM=)'
     _required:
       - 'StartLimitIntervalSec=0'
       - 'Type=simple'
@@ -207,6 +235,8 @@
       - ['the heavy environment reaches runner 1 only', "{{ (runner_heavy_env | dictsort | map('join', '=') | map('regex_replace', '^', 'Environment=') | list) | difference(_drop1) | length == 0 and _drop2 | select('match', '^Environment=(' ~ (runner_heavy_env.keys() | list + ['(?!)']) | join('|') ~ ')=') | list | length == 0 }}"]
       - ['untrusted with CodeQL off: no CODEQL_RAM, no shared tool cache, still capped', "{{ _dropu | select('match', '^Environment=(CODEQL_RAM|AGENT_TOOLSDIRECTORY)=') | list | length == 0 and 'MemoryMax=5365M' in _dropu }}"]
       - ['containers get the same budget in the user slice', "{{ ['MemoryLow=2104M', 'MemoryMax=6612M', 'TasksMax=8192'] | difference(_files['user-slice.conf-1'].splitlines()) | length == 0 and 'MemoryMax=5365M' in _files['user-slice.conf-2'].splitlines() }}"]
+      - ['a limited runner is held to its limit in both drop-ins, though heavy and lifted', "{{ _files['instance.conf-limited-1'].splitlines() | select('match', _memory) | list == ['MemoryLow=1536M', 'MemoryMax=1536M', 'Environment=CODEQL_RAM=1536'] and _files['user-slice.conf-limited-1'].splitlines() | select('match', _memory) | list == ['MemoryLow=1536M', 'MemoryMax=1536M'] }}"]
+      - ['a runner without a limit gains its part of what the limited one gave up', "{{ _files['instance.conf-limited-2'].splitlines() | select('match', _memory) | list == ['MemoryLow=2388M', 'MemoryMax=5365M', 'Environment=CODEQL_RAM=4564'] and _files['user-slice.conf-limited-2'].splitlines() | select('match', _memory) | list == ['MemoryLow=2388M', 'MemoryMax=5365M'] }}"]
       - ['the janitor runs daily and the reboot guard only in its window', "{{ ['OnCalendar=daily', 'RandomizedDelaySec=1h', 'Persistent=true'] | difference(_files['janitor.timer'].splitlines()) | length == 0 and ['OnCalendar=*-*-* 02..05:00:00', 'RandomizedDelaySec=20m', 'Persistent=true'] | difference(_files['reboot.timer'].splitlines()) | length == 0 }}"]
       - ['the timers run the flavour scripts', "{{ ('ExecStart=/usr/local/sbin/' ~ runner_sbin_prefix ~ '-janitor') in _files['janitor.service'].splitlines() and ('ExecStart=/usr/local/sbin/' ~ runner_sbin_prefix ~ '-reboot-if-idle') in _files['reboot.service'].splitlines() }}"]
       - ['host.env reads back, through bash, exactly as written', "{{ test_sourced.stdout_lines == [runner_flavor, runner_user_prefix, runner_base_dir, runner_unit, runner_slice, runner_sbin_prefix, runner_config_dir, '3', 'internal', runner_worker_pattern, runner_work_policy, '/opt/hostedtoolcache-', '75', '90', '7', '1800', '1', '.config/systemd/user/docker.service .config/systemd/user/default.target.wants/docker.service .local/share/docker .m2/repository .nuget/packages', 'ci-old'] }}"]

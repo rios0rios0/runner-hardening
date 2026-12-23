@@ -33,6 +33,9 @@ runner_trust: 'internal'
 # runner_heavy_runners: 1            # runners 1..N also take heavy jobs; 0 for none
 # runner_codeql_ram: 'auto'          # the CODEQL_RAM every job sees: auto | off | <MB>
 # runner_slice_ceiling: 'none'       # none | heavy | all: see host_vars/build-02.yaml
+# runner_memory_limits: {}           # {runner number: MB}, e.g. {3: 3072}: the most that
+#                                    # runner may ever use; 1024 at least. Every host
+#                                    # it applies to must have that runner
 # runner_old_users: []               # named explicitly: candidates the converge
 #                                    # finds are only reported (host_vars/build-03.yaml)
 # runner_force_deprivilege: false

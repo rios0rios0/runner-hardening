@@ -1,6 +1,7 @@
 ---
 # The runtime half of a GitHub runner: the root-only JIT helpers, the one-job
-# wrapper, and the GitHub hooks for the shared runtime scripts. All four are
+# wrapper, and the GitHub hooks for the shared runtime scripts, which the JIT
+# helpers source for the registration lookup. All four are
 # static files, identical on every box: they read their paths and answers from
 # the config files at run time, so nothing is baked in here.
 #
@@ -12,6 +13,18 @@
 # A changed helper or wrapper restarts the idle runners: one registered under
 # the old gha-jitconfig keeps its labels until it takes a job, and a runner
 # whose labels no longer match what is queued may never take one.
+
+# First: the JIT helpers below look up a runner's registration through these
+# hooks, so a runner starting mid-converge must never find new helpers beside
+# old hooks.
+- name: 'Install the GitHub hooks for the shared runtime'
+  ansible.builtin.copy:
+    src: 'vendor.sh'
+    dest: '/usr/local/lib/runner-hardening/vendor.sh'
+    owner: 'root'
+    group: 'root'
+    mode: '0644'
+    validate: '/bin/bash -n %s'
 
 - name: 'Install the root-only JIT helpers'
   ansible.builtin.copy:
@@ -45,12 +58,3 @@
     mode: '0755'
     validate: '/bin/bash -n %s'
   notify: 'Restart idle runners'
-
-- name: 'Install the GitHub hooks for the shared runtime'
-  ansible.builtin.copy:
-    src: 'vendor.sh'
-    dest: '/usr/local/lib/runner-hardening/vendor.sh'
-    owner: 'root'
-    group: 'root'
-    mode: '0644'
-    validate: '/bin/bash -n %s'

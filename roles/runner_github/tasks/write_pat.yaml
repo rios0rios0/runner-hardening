@@ -1,7 +1,9 @@
 ---
-# Store _runner_github_write_pat at /etc/github-runner/pat: byte for byte what
-# save_config wrote (no newline), only when it differs, and atomically. Sets
-# _runner_github_pat_written. Shared by the converge and by the rotation.
+# Store _runner_github_write_pat at /etc/github-runner/pat, or at
+# _runner_github_write_pat_file when the includer names a further
+# registration's: byte for byte what save_config wrote (no newline), only when
+# it differs, and atomically. Sets _runner_github_pat_written. Shared by the
+# converge and by the rotation.
 #
 # Not copy: copy uploads its content as a temporary file into the connecting
 # user's ~/.ansible/tmp, even with pipelining, and an interrupted run leaves
@@ -12,11 +14,20 @@
 # install truncates and rewrites an existing destination in place, so a runner
 # starting mid-write would read an empty token. It writes a new file beside the
 # stored one instead, and mv renames it over: rename(2) is atomic, so
-# gha-jitconfig reads the old token or the new one, never half of either.
+# gha-jitconfig reads the old token or the new one, never half of either. The
+# new file is .<name>.new beside the stored one, so the main PAT's is the
+# installer's own .pat.new.
+
+- name: 'Note where the PAT goes'
+  ansible.builtin.set_fact:
+    _runner_github_pat_dest: "{{ _runner_github_write_pat_file | default(_runner_github_pat_file) }}"
+    _runner_github_pat_new: >-
+      {{ (_runner_github_write_pat_file | default(_runner_github_pat_file)) | dirname }}/.{{
+         (_runner_github_write_pat_file | default(_runner_github_pat_file)) | basename }}.new
 
 - name: 'Look at the PAT this host stores'
   ansible.builtin.stat:
-    path: "{{ _runner_github_pat_file }}"
+    path: "{{ _runner_github_pat_dest }}"
     checksum_algorithm: 'sha1'
   register: '_runner_github_pat_stat'
   # A digest of the token is not something to print either.
@@ -30,7 +41,7 @@
 
 - name: 'Keep the stored PAT root-only'
   ansible.builtin.file:
-    path: "{{ _runner_github_pat_file }}"
+    path: "{{ _runner_github_pat_dest }}"
     owner: 'root'
     group: 'root'
     mode: '0600'
@@ -38,7 +49,7 @@
 
 - name: 'Write the new PAT beside the stored one'
   ansible.builtin.command:
-    argv: ['install', '-m', '0600', '-o', 'root', '-g', 'root', '-T', '/dev/stdin', "{{ _runner_github_pat_staging }}"]
+    argv: ['install', '-m', '0600', '-o', 'root', '-g', 'root', '-T', '/dev/stdin', "{{ _runner_github_pat_new }}"]
     stdin: "{{ _runner_github_write_pat | string | trim }}"
     stdin_add_newline: false
   register: '_runner_github_pat_install'
@@ -49,8 +60,8 @@
 
 - name: 'Swap the new PAT in'
   ansible.builtin.command:
-    argv: ['mv', '-f', '-T', '--', "{{ _runner_github_pat_staging }}", "{{ _runner_github_pat_file }}"]
-    removes: "{{ _runner_github_pat_staging }}"
+    argv: ['mv', '-f', '-T', '--', "{{ _runner_github_pat_new }}", "{{ _runner_github_pat_dest }}"]
+    removes: "{{ _runner_github_pat_new }}"
   register: '_runner_github_pat_swap'
   when: "_runner_github_pat_differs | bool"
 

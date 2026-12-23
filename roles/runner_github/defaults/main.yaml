@@ -35,3 +35,20 @@ runner_github_validate_pat: true
 # the environment. Undefined or empty both mean "not given", and the host then
 # keeps the PAT it already stores at /etc/github-runner/pat, which is what
 # `fleet.sh --no-pat install` did. A host with none stored fails clearly.
+
+# Further registrations, for a company whose organisations share the hosts:
+# GitHub lets an organisation-level runner serve one organisation only, so each
+# entry gives some runners of every host it applies to to another
+# organisation, with that organisation's own admin PAT. Every runner no entry
+# names registers as above. Each entry:
+#   org        required: the organisation, or the owner when scope is repo
+#   scope      org (the default) or repo
+#   repo       required when scope is repo
+#   group_id   that organisation's runner group; 1 (Default) when not given
+#   labels     the labels above when not given
+#   runners    required: the runner numbers that register there, such as [5]
+#   pat        that organisation's admin PAT, from a vault or the environment.
+#              Not given, the host keeps the one it stores for this entry; a
+#              host with none fails, naming the entry. Never the PAT above.
+# The heavy label follows the runner number, whatever its registration.
+runner_github_more_registrations: []

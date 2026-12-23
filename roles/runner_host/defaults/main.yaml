@@ -27,6 +27,12 @@ runner_codeql_ram: 'auto'
 # Which runners may grow to the whole slice budget: 'none', 'heavy' or 'all'.
 runner_slice_ceiling: 'none'
 
+# {runner number: MB}, such as {3: 3072}: the most that runner and its
+# containers may ever use, whatever runner_slice_ceiling says. Its guaranteed
+# share and the CODEQL_RAM its jobs see stay within it, and what it gives up of
+# its share goes to the runners without a limit. 1024 MB at least.
+runner_memory_limits: {}
+
 # Over-privileged accounts to de-privilege: stripped of sudo/docker/lxd/...,
 # locked, their crontab removed and their processes killed. [] for none.
 runner_old_users: []

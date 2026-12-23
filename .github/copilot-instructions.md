@@ -148,6 +148,12 @@ Makefile targets load the shared config that every repository standardises on.
   `runner_github_pat` means each host reuses `/etc/github-runner/pat`. Do not
   add a path that requires the controller to hold the admin token for a host
   that already has one.
+- **A PAT never goes to the wrong organisation.** Each
+  `runner_github_more_registrations` entry has its own
+  `/etc/github-runner/registrations/<name>.pat`; a missing one is an error that
+  names it, never a reason to use the main PAT. A runner no file there names
+  registers nowhere, never at the main registration. Without entries the installer's
+  `env` and `pat` stay byte for byte as they were.
 - **The disk guard runs first and deletes as the runner user.** Its
   `ExecStartPre` must stay ahead of the vendor's, because before it is the one
   point a runner is guaranteed idle. Every path it clears is job-writable, so
@@ -210,7 +216,9 @@ of both flavours, rendered and checked for their invariants);
 write, for each answer and systemd version); `test/ansible/agent_json.yaml`
 (stripping the byte-order mark is what makes an agent's `.agent` parse);
 `test/ansible/unpack.yaml` (each vendor role's unpack keeps its 0700 staging
-directory root-only); and `ansible-playbook --syntax-check` on every playbook.
+directory root-only); `test/ansible/registrations.yaml` (what
+`runner_github_more_registrations` works out to, and every answer it refuses);
+and `ansible-playbook --syntax-check` on every playbook.
 
 The runtime tests source `test/runtime/harness.sh`, which builds a scratch box
 and drives the real scripts against it as non-root, offline. Only what a test

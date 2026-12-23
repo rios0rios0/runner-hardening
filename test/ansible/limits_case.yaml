@@ -1,0 +1,20 @@
+---
+- name: "Check the memory limits: {{ limits_case.name }}"
+  block:
+    - name: "Check them on a host of three runners: {{ limits_case.name }}"
+      ansible.builtin.include_tasks: "{{ runner_host_tasks }}/memory_limits.yaml"
+      vars:
+        runner_memory_limits: "{{ limits_case.limits }}"
+        runner_count_resolved: 3
+
+    - name: "Note that they were accepted: {{ limits_case.name }}"
+      ansible.builtin.set_fact:
+        test_results: "{{ test_results + ['FAIL  ' ~ limits_case.name ~ ': accepted' if limits_case.refused is defined else '  ok  ' ~ limits_case.name] }}"
+
+  rescue:
+    - name: "Compare the refusal: {{ limits_case.name }}"
+      ansible.builtin.set_fact:
+        test_results: "{{ test_results + [('  ok  ' if _passed else 'FAIL  ') ~ limits_case.name ~ ('' if _passed else ': got ' ~ _msg)] }}"
+      vars:
+        _msg: "{{ ansible_failed_result.msg | default('') }}"
+        _passed: "{{ limits_case.refused is defined and limits_case.refused in _msg }}"

@@ -11,6 +11,13 @@
 # a vault file, or an inventory lookup of an environment variable, never
 # `-e runner_github_new_pat=...`, which every local user can read in the
 # controller's process list. Then revoke the old token in GitHub.
+#
+# A host with further registrations (runner_github_more_registrations) keeps
+# one PAT for each organisation. To replace one of those instead of the main
+# PAT, name its registration, its organisation or <owner>/<repo>:
+#
+#   ansible-playbook rios0rios0.runner_hardening.rotate_github_pat \
+#     -e @vault/second-org-pat.yaml -e runner_github_rotate_registration=second-org
 - name: 'Rotate the admin PAT of the GitHub Actions runner hosts'
   hosts: 'github_runners'
   become: true
