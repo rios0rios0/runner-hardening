@@ -31,6 +31,22 @@
 - name: 'Check every answer before anything touches the box'
   ansible.builtin.import_tasks: 'validate.yaml'
 
+# Pure, and the same count prepare resolves again later: the memory limits and
+# the further registrations name runners by number, and one the host will not
+# have must stop the converge before anything changes, the stored PAT included.
+- name: 'Work out the runner count early'
+  ansible.builtin.include_role:
+    name: 'rios0rios0.runner_hardening.runner_host'
+    tasks_from: 'count'
+
+- name: 'Check the memory limits early'
+  ansible.builtin.include_role:
+    name: 'rios0rios0.runner_hardening.runner_host'
+    tasks_from: 'memory_limits'
+
+- name: 'Check the further registrations'
+  ansible.builtin.import_tasks: 'registrations.yaml'
+
 - name: 'Check and store the admin PAT'
   ansible.builtin.import_tasks: 'credentials.yaml'
 

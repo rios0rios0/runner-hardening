@@ -2,7 +2,7 @@
 # Pure: set_fact only, no host access, so test/ansible/policy.yaml can prove it
 # against the installer's own numbers for every input. Inputs:
 # runner_count_resolved, runner_mem_mb, runner_heavy_runners,
-# runner_codeql_ram and runner_slice_ceiling.
+# runner_codeql_ram, runner_slice_ceiling and runner_memory_limits.
 #
 # Per-runner ceilings are generous on purpose (a lone job should get the whole
 # machine). That means the ceilings SUM to more than the box has. The aggregate
@@ -25,10 +25,13 @@
     _runner_host_rp_codeql_want: "{{ 'auto' if _codeql == '' else _codeql }}"
     # ${GHA_SLICE_CEILING:-none}; anything but all or heavy lifts nobody.
     _runner_host_rp_slice: "{{ runner_slice_ceiling | default('none', true) | string | trim }}"
+    # By runner number as a string: an inventory writes 3 or '3'.
+    _runner_host_rp_limits: "{{ dict(_limits.keys() | map('string') | zip(_limits.values() | map('int'))) }}"
   vars:
     _heavy: "{{ '1' if _heavy_raw == '' else _heavy_raw }}"
     _heavy_raw: "{{ '' if runner_heavy_runners | default(none) is none else runner_heavy_runners | string | trim }}"
     _codeql: "{{ '' if runner_codeql_ram | default(none) is none else runner_codeql_ram | string | trim }}"
+    _limits: "{{ runner_memory_limits | default({}, true) }}"
 
 - name: 'Work out what the runners may share once the reserve is set aside'
   ansible.builtin.set_fact:
@@ -90,12 +93,55 @@
 # one-runner box gains little: its ceiling is already its fair share.) The
 # slice still caps every runner together, so the cost lands on whatever shares
 # the box: a job beside a lifted runner can be reclaimed or OOM-killed sooner.
+#
+# runner_memory_limits wins over all of it: a runner added beside others must
+# never take the memory their jobs were sized for.
 - name: 'Work out each runner memory ceiling'
   ansible.builtin.set_fact:
-    runner_rp_ceilings: "{{ [_lifted_to | int] * (_lifted | int) + [runner_rp_ceiling | int] * ((_runner_host_rp_count | int) - (_lifted | int)) }}"
+    runner_rp_ceilings: >-
+      {%- set out = [] -%}
+      {%- for n in range(1, (_runner_host_rp_count | int) + 1) -%}
+      {%-   set usual = (_lifted_to if n <= _lifted | int else runner_rp_ceiling) | int -%}
+      {%-   set _ = out.append([usual, _runner_host_rp_limits[n | string] | default(usual)] | min) -%}
+      {%- endfor -%}
+      {{ out }}
   vars:
     _lifted_to: "{{ [runner_rp_aggregate | int, runner_rp_ceiling | int] | max }}"
     _lifted: >-
       {{ (_runner_host_rp_count | int) if _runner_host_rp_slice == 'all'
          else ([_runner_host_rp_heavy | int, _runner_host_rp_count | int] | min) if _runner_host_rp_slice == 'heavy'
          else 0 }}
+
+# What each runner is guaranteed (MemoryLow) and the CODEQL_RAM its jobs see:
+# the fair share and the budget above for every runner, until a limit cuts
+# one. What a limit takes off a guaranteed share is divided between the runners
+# without one, never past their own ceiling: a MemoryLow above MemoryMax
+# protects memory its runner may not have.
+- name: 'Work out each runner guaranteed share and CodeQL budget'
+  ansible.builtin.set_fact:
+    runner_rp_fairs: >-
+      {%- set out = [] -%}
+      {%- for n in range(1, (_runner_host_rp_count | int) + 1) -%}
+      {%-   set limit = _runner_host_rp_limits[n | string] | default(none) -%}
+      {%-   set share = (runner_rp_fair | int) + (0 if _spared | int == 0 else (_spared | int) // (_unlimited | int)) -%}
+      {%-   set _ = out.append([runner_rp_fair | int, limit] | min if limit is not none
+                              else [share, [runner_rp_ceilings[n - 1] | int, runner_rp_fair | int] | max] | min) -%}
+      {%- endfor -%}
+      {{ out }}
+    runner_rp_codeqls: >-
+      {%- set out = [] -%}
+      {%- for n in range(1, (_runner_host_rp_count | int) + 1) -%}
+      {%-   set limit = _runner_host_rp_limits[n | string] | default(none) -%}
+      {%-   set _ = out.append(runner_rp_codeql if limit is none or runner_rp_codeql | string | length == 0
+                              else [runner_rp_codeql | int, limit] | min) -%}
+      {%- endfor -%}
+      {{ out }}
+  vars:
+    _unlimited: "{{ (_runner_host_rp_count | int) - (_runner_host_rp_limits | length) }}"
+    # 0 when every runner has a limit: nobody is left to take it.
+    _spared: >-
+      {%- set ns = namespace(mb=0) -%}
+      {%- for limit in _runner_host_rp_limits.values() if _unlimited | int > 0 and limit < runner_rp_fair | int -%}
+      {%-   set ns.mb = ns.mb + (runner_rp_fair | int) - limit -%}
+      {%- endfor -%}
+      {{ ns.mb }}

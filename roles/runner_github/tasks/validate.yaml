@@ -140,11 +140,22 @@
   failed_when: false
   check_mode: false
 
-- name: 'Note the stored trust level'
+- name: 'Look for further registrations this host already stores'
+  ansible.builtin.stat:
+    path: "{{ _runner_github_registrations_dir }}"
+  register: '_runner_github_stored_more_dir'
+
+- name: 'Note the stored trust level and main registration'
   ansible.builtin.set_fact:
-    _runner_github_stored_trust: >-
-      {{ (dict((_runner_github_stored_env.content | default('') | b64decode)
-               | regex_findall('^([A-Z_]+)="([^"]*)"$', multiline=True))).GHA_TRUST | default('') }}
+    _runner_github_stored_trust: "{{ _stored.GHA_TRUST | default('') }}"
+    _runner_github_stored_main: >-
+      {{ ((_stored.GHA_ORG | default(''))
+          ~ (('+' ~ _stored.GHA_REPO | default('')) if _stored.GHA_SCOPE | default('') == 'repo' else '')) | lower }}
+    _runner_github_stored_more: "{{ _runner_github_stored_more_dir.stat.exists }}"
+  vars:
+    _stored: >-
+      {{ dict((_runner_github_stored_env.content | default('') | b64decode)
+              | regex_findall('^([A-Z_]+)="([^"]*)"$', multiline=True)) }}
 
 - name: 'Refuse to quietly stop resetting a host stored as untrusted'
   ansible.builtin.assert:

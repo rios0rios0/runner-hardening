@@ -24,6 +24,18 @@
            else 'runners 1 to ' ~ _runner_github_heavy ~ ' also take the label heavy' }}
       - "use them in a workflow: runs-on: [{{ _runner_github_runs_on }}]"
       - >-
+        {{ '' if _runner_github_registrations | length == 0
+           else 'runners ' ~ (_runner_github_main_runners | join(', ') if _runner_github_main_runners | length > 0 else 'none')
+                ~ ' register at ' ~ _runner_github_target ~ '; the rest at a further registration, below' }}
+      - >-
+        {%- set out = [] -%}
+        {%- for r in _runner_github_registrations -%}
+        {%-   set _ = out.append('runner(s) ' ~ (r.runners | sort | join(', ')) ~ ' register at ' ~ r.where
+                                ~ ' in runner group ' ~ r.group_id ~ ', with labels ' ~ r.labels
+                                ~ ', with its own admin PAT') -%}
+        {%- endfor -%}
+        {{ out | join('; ') }}
+      - >-
         {{ ('send the heaviest job - a CodeQL analysis - to the heavy runners, so no more than '
             ~ _runner_github_heavy ~ ' of them share this box: runs-on: [' ~ _runner_github_runs_on ~ ', heavy]')
            if _runner_github_heavy | int > 0 else '' }}

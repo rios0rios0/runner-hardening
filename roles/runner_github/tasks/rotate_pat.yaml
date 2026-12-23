@@ -9,7 +9,34 @@
 #
 # The scope comes from this host's /etc/github-runner/env, not the inventory:
 # that file is what gha-jitconfig registers with, so it is the scope the new
-# token has to work for.
+# token has to work for. runner_github_rotate_registration names a further
+# registration instead (its organisation, or <owner>/<repo>): then its own env
+# and PAT file in /etc/github-runner/registrations are the ones read and
+# replaced, and the main PAT is left alone. Each organisation's token is only
+# ever stored where that organisation's runners read it.
+
+- name: 'Note which registration this rotation replaces the PAT of'
+  ansible.builtin.set_fact:
+    _runner_github_rotate_name: >-
+      {{ runner_github_rotate_registration | default('', true) | string | trim | lower | replace('/', '+') }}
+
+- name: 'Check the registration asked for'
+  ansible.builtin.assert:
+    that: "_runner_github_rotate_name is match('^([a-z0-9][a-z0-9_-]*([+][a-z0-9._-]+)?)?$')"
+    fail_msg: >-
+      runner_github_rotate_registration must be empty (the main registration), or the
+      organisation of a further registration, or <owner>/<repo> for one at repository
+      scope, got '{{ runner_github_rotate_registration }}'.
+    quiet: true
+
+- name: 'Note the files this rotation reads and writes'
+  ansible.builtin.set_fact:
+    _runner_github_rotate_env_file: >-
+      {{ (_runner_github_registrations_dir ~ '/' ~ _runner_github_rotate_name ~ '.env')
+         if _runner_github_rotate_name | length > 0 else _runner_github_env_file }}
+    _runner_github_rotate_pat_file: >-
+      {{ (_runner_github_registrations_dir ~ '/' ~ _runner_github_rotate_name ~ '.pat')
+         if _runner_github_rotate_name | length > 0 else _runner_github_pat_file }}
 
 - name: 'Require the new PAT'
   ansible.builtin.assert:
@@ -30,7 +57,7 @@
 
 - name: 'Read the answers this host stores'
   ansible.builtin.slurp:
-    src: "{{ _runner_github_env_file }}"
+    src: "{{ _runner_github_rotate_env_file }}"
   register: '_runner_github_rotate_env'
   failed_when: false
   check_mode: false
@@ -47,8 +74,12 @@
       - "_runner_github_rotate_stored.GHA_SCOPE | default('') in ['org', 'repo']"
       - "_runner_github_rotate_stored.GHA_ORG | default('') | length > 0"
     fail_msg: >-
-      no configuration found at {{ _runner_github_env_file }} - converge this host with
-      playbooks/github.yaml first.
+      no configuration found at {{ _runner_github_rotate_env_file }} -
+      {{ ('this host has no further registration ' ~ runner_github_rotate_registration
+          ~ ': list it in runner_github_more_registrations and converge, or leave'
+          ~ ' runner_github_rotate_registration empty to rotate the main PAT')
+         if _runner_github_rotate_name | length > 0
+         else 'converge this host with playbooks/github.yaml first.' }}
     quiet: true
 
 - name: "Note the API path of this host's runners"
@@ -63,13 +94,13 @@
 # rotation is exactly what fixes a stored token that no longer works.
 - name: 'Look for the PAT this host stores now'
   ansible.builtin.stat:
-    path: "{{ _runner_github_pat_file }}"
+    path: "{{ _runner_github_rotate_pat_file }}"
     get_checksum: false
   register: '_runner_github_rotate_old'
 
 - name: 'Read the PAT this host stores now'
   ansible.builtin.slurp:
-    src: "{{ _runner_github_pat_file }}"
+    src: "{{ _runner_github_rotate_pat_file }}"
   register: '_runner_github_rotate_old_pat'
   no_log: true
   check_mode: false
@@ -93,7 +124,7 @@
 - name: 'Report the PAT this host stores now'
   ansible.builtin.debug:
     msg: >-
-      {{ ('[!] no PAT stored at ' ~ _runner_github_pat_file) if _runner_github_rotate_old_pat is skipped
+      {{ ('[!] no PAT stored at ' ~ _runner_github_rotate_pat_file) if _runner_github_rotate_old_pat is skipped
          else _runner_github_rotate_old_reports[_runner_github_rotate_old_status]
               | default('[!] could not check the current PAT (HTTP ' ~ _runner_github_rotate_old_status ~ ')') }}
   vars:
@@ -130,12 +161,13 @@
   ansible.builtin.include_tasks: 'write_pat.yaml'
   vars:
     _runner_github_write_pat: "{{ runner_github_new_pat }}"
+    _runner_github_write_pat_file: "{{ _runner_github_rotate_pat_file }}"
 
 - name: 'Report the rotation'
   ansible.builtin.debug:
     msg:
       - >-
-        {{ ('stored at ' ~ _runner_github_pat_file ~ ' (0600 root:root)')
+        {{ ('stored at ' ~ _runner_github_rotate_pat_file ~ ' (0600 root:root)')
            if _runner_github_pat_written | bool
            else 'this host already stored the new PAT; nothing changed' }}
       - >-

@@ -7,14 +7,18 @@
     runner_heavy_runners: "{{ policy_case.heavy | default(none) }}"
     runner_codeql_ram: "{{ policy_case.codeql | default(none) }}"
     runner_slice_ceiling: "{{ policy_case.slice | default(none) }}"
+    runner_memory_limits: "{{ policy_case.limits | default({}) }}"
 
 - name: "Compare it with the installer: {{ policy_case.name }}"
   ansible.builtin.set_fact:
     test_results: "{{ test_results + [('  ok  ' if _passed else 'FAIL  ') ~ policy_case.name ~ ('' if _passed else ': ' ~ _why)] }}"
   vars:
-    _expected: "{{ [policy_case.fair, policy_case.ceiling, policy_case.aggregate, policy_case.sysmin, policy_case.codeql_ram, policy_case.ceilings] }}"
+    _expected: "{{ [policy_case.fair, policy_case.ceiling, policy_case.aggregate, policy_case.sysmin, policy_case.codeql_ram, policy_case.ceilings,
+                    policy_case.fairs | default([policy_case.fair] * policy_case.count),
+                    policy_case.codeqls | default([policy_case.codeql_ram] * policy_case.count)] }}"
     _got: >-
       {{ [runner_rp_fair | int, runner_rp_ceiling | int, runner_rp_aggregate | int, runner_rp_sysmin | int,
-          runner_rp_codeql | string, runner_rp_ceilings | map('int') | list] }}
+          runner_rp_codeql | string, runner_rp_ceilings | map('int') | list,
+          runner_rp_fairs | map('int') | list, runner_rp_codeqls | map('string') | list] }}
     _passed: "{{ _got == _expected }}"
-    _why: "expected [fair, ceiling, aggregate, sysmin, codeql, ceilings] = {{ _expected }}, got {{ _got }}"
+    _why: "expected [fair, ceiling, aggregate, sysmin, codeql, ceilings, fairs, codeqls] = {{ _expected }}, got {{ _got }}"

@@ -14,3 +14,71 @@
     group: 'root'
     mode: '0600'
   notify: 'Restart idle runners'
+
+# One env file per further registration, beside its PAT. gha-jitconfig takes
+# the first one whose GHA_RUNNERS names its runner, and the main env for the
+# runners the main file below names. A runner that changes registration therefore changes with this
+# file, and the restart this notifies reaches it only once it is idle, like
+# any other change of the answers.
+- name: 'Store the answers of each further registration'
+  ansible.builtin.template:
+    src: 'registration.env.j2'
+    dest: "{{ _runner_github_registrations_dir }}/{{ _runner_github_reg.name }}.env"
+    owner: 'root'
+    group: 'root'
+    mode: '0600'
+  loop: "{{ _runner_github_registrations }}"
+  loop_control:
+    loop_var: '_runner_github_reg'
+    label: "{{ _runner_github_reg.where }}"
+  notify: 'Restart idle runners'
+
+# The runners the main registration keeps. gha-jitconfig refuses a runner that
+# neither this file nor an env file above names, so while these files are being
+# written, or after a converge that failed half way, a runner between two
+# registrations waits in backoff instead of registering at the main one.
+- name: 'Store which runners the main registration keeps'
+  ansible.builtin.copy:
+    content: |
+      # written by the rios0rios0.runner_hardening runner_github role: the runners
+      # no entry of runner_github_more_registrations names
+      GHA_RUNNERS="{{ _runner_github_main_runners | join(' ') }}"
+    dest: "{{ _runner_github_registrations_dir }}/main"
+    owner: 'root'
+    group: 'root'
+    mode: '0600'
+  when: "_runner_github_registrations | length > 0"
+  notify: 'Restart idle runners'
+
+# An entry removed or moved elsewhere leaves its two files behind, its PAT
+# among them: a token this host no longer needs is one it must not keep.
+- name: 'Look for the files of further registrations that are gone'
+  ansible.builtin.find:
+    paths: "{{ _runner_github_registrations_dir }}"
+    patterns: ['*.env', '*.pat', '.*.pat.new']
+    hidden: true
+  register: '_runner_github_reg_files'
+  when: "_runner_github_registrations | length > 0"
+
+- name: 'Remove the files of further registrations that are gone'
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: 'absent'
+  loop: >-
+    {{ _runner_github_reg_files.files | map(attribute='path')
+       | reject('in', _runner_github_reg_kept) | list }}
+  vars:
+    _runner_github_reg_kept: >-
+      {{ _runner_github_registrations | map(attribute='name') | product(['.env', '.pat']) | map('join')
+         | map('regex_replace', '^', _runner_github_registrations_dir ~ '/') | list }}
+  when: "_runner_github_registrations | length > 0"
+  notify: 'Restart idle runners'
+
+# With no further registration left, the whole directory goes, so the host is
+# back to the installer's two files.
+- name: 'Remove the further registrations when there are none'
+  ansible.builtin.file:
+    path: "{{ _runner_github_registrations_dir }}"
+    state: 'absent'
+  when: "_runner_github_registrations | length == 0"
+  notify: 'Restart idle runners'

@@ -129,6 +129,8 @@ jobs:
           # Two, not auto: a heavy instance and a regular one, for half the
           # rootless daemons this VM's four vCPUs would size it to.
           runner_count: 2
+          # Runner 2 never gets more than this, on either flavour.
+          runner_memory_limits: {2: 3072}
           # Never the job's own account, which sits in the docker and sudo groups.
           runner_old_users: []
           # The guard reboots an idle box between 02:00 and 05:00, and every
@@ -154,6 +156,12 @@ jobs:
           # Pinned, so the converge makes no unauthenticated call to the
           # GitHub API, whose rate limit hosted runners share.
           runner_github_version: '2.338.2'
+          # Runner 2 registers at a second organisation, with its own PAT, so
+          # both converges write and then keep its env and PAT files.
+          runner_github_more_registrations:
+            - org: 'second-org'
+              runners: [2]
+              pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_SECOND_PAT', default=undef()) }}"
           EOF
           cat > "$inv/group_vars/azure_devops_agents.yaml" <<'EOF'
           ---
@@ -171,6 +179,7 @@ jobs:
         env:
           PLAYBOOK: "${{ matrix.playbook }}"
           RUNNER_GITHUB_PAT: 'fixture-token-placeholder'
+          RUNNER_GITHUB_SECOND_PAT: 'fixture-token-placeholder-second'
         run: |
           ansible-playbook -c local -i "$RUNNER_TEMP/inventory/hosts.yaml" "$PLAYBOOK" 2>&1 \
             | tee "$RUNNER_TEMP/logs/converge-1.log"
@@ -180,6 +189,7 @@ jobs:
         env:
           PLAYBOOK: "${{ matrix.playbook }}"
           RUNNER_GITHUB_PAT: 'fixture-token-placeholder'
+          RUNNER_GITHUB_SECOND_PAT: 'fixture-token-placeholder-second'
         run: |
           ansible-playbook -c local -i "$RUNNER_TEMP/inventory/hosts.yaml" "$PLAYBOOK" 2>&1 \
             | tee "$RUNNER_TEMP/logs/converge-2.log"
@@ -190,6 +200,33 @@ jobs:
           echo "recap: ${recap:-none}"
           if ! grep -qE ' changed=0 +unreachable=0 +failed=0 ' <<<"$recap"; then
             echo "::error::the second converge was not a no-op: ${recap:-no recap line}"
+            exit 1
+          fi
+
+      # The installer's two files stay as they were; the further registration
+      # has its own pair, root-only, and a converge without it removes both.
+      - name: 'Verify the further registration, then its removal'
+        if: "${{ matrix.flavor == 'github' }}"
+        shell: 'bash'
+        env:
+          PLAYBOOK: "${{ matrix.playbook }}"
+          RUNNER_GITHUB_PAT: 'fixture-token-placeholder'
+        run: |
+          d=/etc/github-runner/registrations
+          sudo grep -qxF 'GHA_RUNNERS="2"' "$d/second-org.env" || { echo "::error::second-org.env does not give it runner 2"; exit 1; }
+          sudo grep -qxF 'GHA_RUNNERS="1"' "$d/main" || { echo "::error::the main registration does not keep runner 1 only"; exit 1; }
+          for f in "$d" "$d/main" "$d/second-org.env" "$d/second-org.pat"; do
+            got=$(sudo stat -c '%a %U:%G' "$f")
+            want='600 root:root'
+            if sudo test -d "$f"; then want='700 root:root'; fi
+            [[ "$got" == "$want" ]] || { echo "::error::${f} is ${got}, not ${want}"; exit 1; }
+          done
+          sudo grep -q '^GHA_RUNNERS=' /etc/github-runner/env && { echo "::error::the installer's env file gained a key"; exit 1; }
+          sed -i '/^runner_github_more_registrations:/,$d' "$RUNNER_TEMP/inventory/group_vars/github_runners.yaml"
+          ansible-playbook -c local -i "$RUNNER_TEMP/inventory/hosts.yaml" "$PLAYBOOK" 2>&1 \
+            | tee "$RUNNER_TEMP/logs/converge-3.log"
+          if sudo test -e "$d"; then
+            echo "::error::the removed registration left ${d} behind"
             exit 1
           fi
 
@@ -245,6 +282,18 @@ jobs:
             echo "::error::systemd-analyze verify found a problem in the installed units"
             exit 1
           fi
+
+      - name: 'Verify the memory limit of runner 2'
+        shell: 'bash'
+        env:
+          PREFIX: "${{ matrix.prefix }}"
+          UNIT: "${{ matrix.unit }}"
+        run: |
+          for f in "/etc/systemd/system/${UNIT}@2.service.d/10-instance.conf" \
+                   "/etc/systemd/system/user-$(id -u "${PREFIX}2").slice.d/10-${PREFIX}-limits.conf"; do
+            grep -E '^(Memory|Environment=CODEQL_RAM)' "$f"
+            grep -qxF 'MemoryMax=3072M' "$f" || { echo "::error::${f} does not hold runner 2 to its limit"; exit 1; }
+          done
 
       # The drop-in is only half of it: the reload must have put the cap on
       # the running user.slice, with no runner restarted to get it there.

@@ -1,18 +1,21 @@
 # shellcheck shell=bash
 #
 # vendor.sh (GitHub Actions) - the hooks <sbin>-admin and the janitor call on
-# a GitHub box. Installed by the runner_github role at
+# a GitHub box, and the registration lookup gha-jitconfig and gha-jitreap
+# share. Installed by the runner_github role at
 # /usr/local/lib/runner-hardening/vendor.sh (0644 root), beside lib.sh, and
 # sourced by lib.sh's load_vendor after host.env is loaded. Sourcing it defines
 # functions and empty globals, nothing else; each hook reads
-# ${RUNNER_CONFIG_DIR}/env (the installer's exact keys) and the admin PAT
-# itself, when it is called.
+# ${RUNNER_CONFIG_DIR}/env (the installer's exact keys), the registrations
+# beside it and their admin PATs itself, when it is called.
 #
-#   vendor_verify             does GitHub see these runners, all online?
+#   vendor_verify             does GitHub see these runners, all online, at
+#                             every registration?
 #   vendor_diagnose [<n>]     with <n>: that runner's wrapper and registration;
-#                             without: the runner binary and how to start one by hand
+#                             without: the registrations, the runner binary and
+#                             how to start one by hand
 #   vendor_reap               delete the offline registrations this host leaked
-#   vendor_janitor [<n>...]   daily: the admin PAT's health, leaked registrations;
+#   vendor_janitor [<n>...]   daily: each admin PAT's health, leaked registrations;
 #                             <n>... are the runners the janitor found down
 #   vendor_registered <n>     always true: see below
 
@@ -23,23 +26,130 @@ GH_WRAPPER="/usr/local/libexec/runner-hardening/gha-run-ephemeral"
 # gh_api sets these, and is deliberately NOT used inside a command
 # substitution: that would run it in a subshell and the globals would be lost.
 GH_CODE=""; GH_BODY=""; GH_PAT_EXPIRY=""
+GHA_PAT=""; GHA_PAT_FILE=""; GHA_WHERE=""
 GH_RUNNERS="[]"; GH_RUNNERS_PATH=""
 
-# gh_load -> the answers in ${RUNNER_CONFIG_DIR}/env, and GHA_PAT from the pat
-# file when there is one; 1 when this box stores no GitHub configuration.
+# ===========================================================================
+# REGISTRATIONS
+#
+# GitHub lets an organisation-level runner serve one organisation only, so a
+# company with two organisations that share the hosts gives some runners of a
+# host to the second one (runner_github_more_registrations). Every runner no
+# entry names registers where /etc/github-runner/env says, as it always has:
+# that file and /etc/github-runner/pat stay byte for byte the installer's, so
+# a rollback still reads them. Each further registration is a pair in the
+# root-only registrations/ directory beside them: <name>.env, holding the
+# place, group, labels and GHA_RUNNERS (the runner numbers given to it), and
+# <name>.pat, that organisation's own admin PAT. Beside the pairs, main holds
+# the GHA_RUNNERS the main registration keeps.
+#
+# Every lookup fails closed. With further registrations, a runner registers at
+# the main one only when main names it: a missing or half-changed <name>.env
+# leaves its runners at no registration, an error, rather than quietly handing
+# them, with the main PAT and labels, to the other organisation.
+#
+# A PAT never goes to the wrong organisation: a registration without its own
+# PAT file is an error that names it, never a reason to try the main PAT.
+# ===========================================================================
+
+gh_registrations_dir() { printf '%s/registrations\n' "${RUNNER_CONFIG_DIR}"; }
+
+# gh_registrations -> the name of every further registration, one a line
+gh_registrations() {
+  local f
+  for f in "$(gh_registrations_dir)"/*.env; do
+    [[ -f "$f" ]] || continue
+    f="${f##*/}"
+    printf '%s\n' "${f%.env}"
+  done
+}
+
+# gh_runners_in <file> -> the runner numbers on its GHA_RUNNERS line, read
+# without sourcing the file
+gh_runners_in() { sed -n 's/^GHA_RUNNERS="\([0-9 ]*\)"$/\1/p' "$1" 2>/dev/null; }
+
+# gh_registration_runners <name> -> the runner numbers <name> is given
+gh_registration_runners() { gh_runners_in "$(gh_registrations_dir)/${1}.env"; }
+
+# gh_main_has <n> - may runner <n>, which no further registration names,
+# register at the main one? Always without further registrations, which is
+# when there is no main file.
+gh_main_has() {
+  local f; f="$(gh_registrations_dir)/main"
+  [[ -e "$f" ]] || return 0
+  [[ " $(gh_runners_in "$f") " == *" ${1} "* ]]
+}
+
+# gh_registration_of <n> -> the further registration runner <n> is given to;
+# nothing for the main one; 1 when it is given to none, the main one included
+gh_registration_of() {
+  local n="$1" name
+  while IFS= read -r name; do
+    if [[ " $(gh_registration_runners "$name") " == *" ${n} "* ]]; then
+      printf '%s\n' "$name"
+      return 0
+    fi
+  done < <(gh_registrations)
+  gh_main_has "$n"
+}
+
+# gh_runners_of [<name>] -> the runners of this host that register at <name>,
+# or, without it, at the main registration
+gh_runners_of() {
+  local name="${1:-}" n taken=" " r out=""
+  if [[ -n "$name" ]]; then
+    for n in $(gh_registration_runners "$name"); do
+      (( n <= ${RUNNER_COUNT:-0} )) && out+="${n} "
+    done
+  else
+    while IFS= read -r r; do taken+="$(gh_registration_runners "$r") "; done < <(gh_registrations)
+    for n in $(seq 1 "${RUNNER_COUNT:-0}"); do
+      if [[ "$taken" != *" ${n} "* ]] && gh_main_has "$n"; then out+="${n} "; fi
+    done
+  fi
+  printf '%s\n' "${out% }"
+}
+
+# gh_load [<name>] -> the GHA_* answers of the main registration, or of the
+# further registration <name>: the main env first, for what the whole host
+# shares (its runner name prefix, its heavy runners), then <name>'s place,
+# group and labels over it. GHA_PAT_FILE is the PAT that registration's
+# runners use and GHA_PAT what it holds, empty when there is none; GHA_WHERE
+# names the registration in messages. 1 when this box stores no GitHub
+# configuration, or none for <name>.
 # The env file keeps the installer's exact keys, RUNNER_BASE among them, so a
 # rollback to the installer still finds what it wrote. host.env is where the
 # paths come from, so its RUNNER_BASE is the one kept.
 gh_load() {
-  local base="${RUNNER_BASE:-}"
+  local name="${1:-}" base="${RUNNER_BASE:-}"
+  GHA_PAT=""; GHA_PAT_FILE="${RUNNER_CONFIG_DIR}/pat"
+  # Only a further registration's env sets it: cleared, so loading the main one
+  # after another never leaves that one's runners behind.
+  # shellcheck disable=SC2034
+  GHA_RUNNERS=""
   [[ -r "${RUNNER_CONFIG_DIR}/env" ]] || return 1
   # shellcheck source=/dev/null
   . "${RUNNER_CONFIG_DIR}/env" || return 1
   RUNNER_BASE="$base"
-  GHA_PAT=""
-  if [[ -s "${RUNNER_CONFIG_DIR}/pat" ]]; then GHA_PAT="$(< "${RUNNER_CONFIG_DIR}/pat")"; fi
+  if [[ -n "$name" ]]; then
+    [[ -r "$(gh_registrations_dir)/${name}.env" ]] || return 1
+    # Cleared first: a key <name>'s file lacks must be an error, never the main
+    # organisation's answer beside <name>'s PAT.
+    GHA_SCOPE=""; GHA_ORG=""; GHA_REPO=""; GHA_GROUP_ID=""; GHA_LABELS=""
+    # shellcheck source=/dev/null
+    . "$(gh_registrations_dir)/${name}.env" || return 1
+    [[ -n "$GHA_SCOPE" && -n "$GHA_ORG" && -n "$GHA_GROUP_ID" && -n "$GHA_LABELS" ]] || return 1
+    [[ "$GHA_SCOPE" != "repo" || -n "$GHA_REPO" ]] || return 1
+    GHA_PAT_FILE="$(gh_registrations_dir)/${name}.pat"
+  fi
+  GHA_WHERE="${GHA_ORG:-}"
+  if [[ "${GHA_SCOPE:-}" == "repo" ]]; then GHA_WHERE+="/${GHA_REPO:-}"; fi
+  if [[ -s "$GHA_PAT_FILE" ]]; then GHA_PAT="$(< "$GHA_PAT_FILE")"; fi
   return 0
 }
+
+# gh_each_registration -> "" for the main registration, then each further one
+gh_each_registration() { printf '\n'; gh_registrations; }
 
 gh_runners_path() {
   if [[ "${GHA_SCOPE:-}" == "org" ]]; then
@@ -135,19 +245,34 @@ gh_orphans() {
     <<<"$GH_RUNNERS" 2>/dev/null || true
 }
 
-vendor_verify() {
-  local fail=0 host cnt online offline up n
-  if [[ "$(stat -c '%a %U' "${RUNNER_CONFIG_DIR}/pat" 2>/dev/null)" == "600 root" ]]; then
-    ok "PAT is 0600 root:root"
+# gh_verify_one <name> -> the checks of one registration ("" for the main
+# one); 1 when one of them failed
+gh_verify_one() {
+  local name="$1" fail=0 host cnt online offline up want n mine
+  if [[ -n "$name" ]]; then
+    gh_load "$name" || { err "no configuration for the registration ${name}"; return 1; }
+    if [[ "$(stat -c '%a %U' "$GHA_PAT_FILE" 2>/dev/null)" == "600 root" ]]; then
+      ok "PAT of ${GHA_WHERE} is 0600 root:root"
+    elif [[ -e "$GHA_PAT_FILE" ]]; then
+      err "PAT file permissions are wrong for ${GHA_WHERE}: ${GHA_PAT_FILE}"; fail=1
+    else
+      err "no admin PAT for the registration ${GHA_WHERE}: ${GHA_PAT_FILE} is missing"; return 1
+    fi
   else
-    err "PAT file permissions are wrong"; fail=1
+    if [[ "$(stat -c '%a %U' "${RUNNER_CONFIG_DIR}/pat" 2>/dev/null)" == "600 root" ]]; then
+      ok "PAT is 0600 root:root"
+    else
+      err "PAT file permissions are wrong"; fail=1
+    fi
+    gh_load || { err "no GitHub configuration at ${RUNNER_CONFIG_DIR}/env"; return 1; }
   fi
-  gh_load || { err "no GitHub configuration at ${RUNNER_CONFIG_DIR}/env"; return 1; }
   [[ -n "${GHA_PAT:-}" ]] || return "$fail"
+  mine=$(gh_runners_of "$name")
+  want=$(wc -w <<<"$mine")
 
   # Does GitHub actually see the runners? Paginated, or the counts are fiction.
   if ! gh_list_runners; then
-    warn "could not list runners (HTTP ${GH_CODE})"
+    warn "could not list runners at ${GHA_WHERE} (HTTP ${GH_CODE})"
     return "$fail"
   fi
   host=$(gh_host)
@@ -160,39 +285,89 @@ vendor_verify() {
   # announced "run.sh is dying" while every unit was active. Counted through
   # runner_unit_healthy for the same reason the unit check uses it: a runner
   # waiting out RestartSec between jobs is up, and calling it down is what made
-  # the restart-loop test below fire on a busy box.
+  # the restart-loop test below fire on a busy box. Only the runners that
+  # register here count: another registration's are not GitHub's to see here.
   up=0
-  for n in $(seq 1 "$RUNNER_COUNT"); do
+  for n in $mine; do
     runner_unit_healthy "$n" && up=$(( up + 1 )) || true
   done
 
-  if (( cnt == 0 )); then
-    warn "GitHub sees no runner from ${host} yet - give it ~30s, then re-run verify"
-  elif (( up < RUNNER_COUNT && offline > RUNNER_COUNT )); then
-    err "${up}/${RUNNER_COUNT} units up, and ${offline} offline registrations for ${host}."
+  if (( want == 0 && cnt == 0 )); then
+    ok "no runner of ${host} registers at ${GHA_WHERE}"
+  elif (( cnt == 0 )); then
+    warn "GitHub sees no runner from ${host} at ${GHA_WHERE} yet - give it ~30s, then re-run verify"
+  elif (( up < want && offline > want )); then
+    err "${up}/${want} units up, and ${offline} offline registrations for ${host} at ${GHA_WHERE}."
     err "  That is a live restart loop: gha-jitconfig succeeds, run.sh dies."
     err "  Read the journal above - most often a CHDIR/exit-200 permission fault."
     fail=1
   elif (( offline > 0 )); then
     # Units are healthy, so these are leftovers from an earlier problem -
     # untidy, not a fault. Do not fail the run over them.
-    warn "${online} runner(s) online; ${offline} leftover offline registration(s) from an earlier run."
+    warn "${online} runner(s) online at ${GHA_WHERE}; ${offline} leftover offline registration(s) from an earlier run."
     warn "  Not a current fault. Clear them with: ${0##*/} reap"
   else
-    ok "GitHub sees ${cnt} runner(s) from ${host}, all ${online} online"
+    ok "GitHub sees ${cnt} runner(s) from ${host} at ${GHA_WHERE}, all ${online} online"
   fi
   return "$fail"
 }
 
+# gh_verify_moved - a runner still registered where it was minted, not where it
+# is given now: a busy one moves after its job, but an idle one a failed
+# converge never got to restart would wait there for the wrong
+# organisation's next job
+gh_verify_moved() {
+  local n now was
+  for n in $(seq 1 "${RUNNER_COUNT:-0}"); do
+    [[ -s "$(run_dir)/${n}.id" ]] || continue
+    if ! now=$(gh_registration_of "$n"); then
+      warn "runner ${n} is given to no registration in $(gh_registrations_dir): converge this host"
+      continue
+    fi
+    was=$(cat "$(run_dir)/${n}.reg" 2>/dev/null || true)
+    [[ "$was" == "$now" ]] \
+      || warn "runner ${n} is still registered at ${was:-the main registration}, not ${now:-the main one}: it moves after its job, or now, when idle, with: ${0##*/} restart-idle"
+  done
+  return 0
+}
+
+vendor_verify() {
+  local fail=0 name
+  local -a names=()
+  gh_verify_one "" || fail=1
+  # No main configuration means nothing to check the others against.
+  [[ -r "${RUNNER_CONFIG_DIR}/env" ]] || return "$fail"
+  mapfile -t names < <(gh_registrations)
+  for name in "${names[@]}"; do gh_verify_one "$name" || fail=1; done
+  gh_verify_moved
+  return "$fail"
+}
+
 vendor_diagnose() {
-  local n="${1:-}" u
+  local n="${1:-}" u name
   if [[ -n "$n" ]]; then
     printf '    wrapper : %s\n' "$(stat -c '%a %U:%G' "$GH_WRAPPER" 2>/dev/null || echo MISSING)"
     printf '    jit file: %s\n' "$(stat -c '%a %U:%G' "$(run_dir)/${n}.jit" 2>/dev/null || echo '(none - normal when stopped)')"
+    if ! name=$(gh_registration_of "$n"); then
+      printf '    registers at: NOWHERE - no file in %s names it: converge this host\n' "$(gh_registrations_dir)"
+    elif gh_load "$name"; then
+      printf '    registers at: %s%s\n' "$GHA_WHERE" "$([[ -n "$name" ]] && printf ' (registration %s)' "$name")"
+      printf '    its PAT : %s\n' "$(stat -c '%a %U:%G' "$GHA_PAT_FILE" 2>/dev/null || echo "MISSING: ${GHA_PAT_FILE}")"
+    else
+      printf '    registers at: (no configuration%s)\n' "$([[ -n "$name" ]] && printf ' for the registration %s' "$name")"
+    fi
     return 0
   fi
   u=$(runner_user 1)
   echo
+  echo "${C_B}registrations${C_R}"
+  while IFS= read -r name; do
+    if gh_load "$name"; then
+      printf '    %-40s runners: %s\n' "$GHA_WHERE" "$(gh_runners_of "$name")"
+    else
+      printf '    %-40s (no configuration)\n' "${name:-main}"
+    fi
+  done < <(gh_each_registration)
   echo "${C_B}runner binary${C_R}"
   # In the runner's own tree, which a job can write: read as its user, never
   # through a link (read_untrusted, lib.sh), or diagnose would print whatever
@@ -210,29 +385,33 @@ vendor_diagnose() {
   return 0
 }
 
-# Delete offline JIT registrations this host has leaked.
-vendor_reap() {
-  local host now id name e seen left done_n=0 failed=0
+# gh_reap_one <name> - reap's pass over one registration ("" for the main one)
+gh_reap_one() {
+  local name="$1" host now id name_ e seen left done_n=0 failed=0
   local -a doomed=()
-  head1 "Reaping orphan runner registrations"
-  gh_load || { warn "no GitHub configuration at ${RUNNER_CONFIG_DIR}/env"; return 0; }
-  [[ -n "${GHA_PAT:-}" ]] || { warn "no admin PAT stored at ${RUNNER_CONFIG_DIR}/pat"; return 0; }
+  if [[ -n "$name" ]]; then
+    gh_load "$name" || { warn "no configuration for the registration ${name}"; return 0; }
+    [[ -n "${GHA_PAT:-}" ]] || { warn "no admin PAT for ${GHA_WHERE} at ${GHA_PAT_FILE}"; return 0; }
+  else
+    gh_load || { warn "no GitHub configuration at ${RUNNER_CONFIG_DIR}/env"; return 0; }
+    [[ -n "${GHA_PAT:-}" ]] || { warn "no admin PAT stored at ${RUNNER_CONFIG_DIR}/pat"; return 0; }
+  fi
   host=$(gh_host); now=$(date +%s)
 
-  gh_list_runners || { warn "could not list runners (HTTP ${GH_CODE})"; return 0; }
+  gh_list_runners || { warn "could not list runners at ${GHA_WHERE} (HTTP ${GH_CODE})"; return 0; }
 
-  while IFS=$'\t' read -r id name; do
+  while IFS=$'\t' read -r id name_; do
     [[ -n "$id" ]] || continue
-    doomed+=("${id}:${name}")
+    doomed+=("${id}:${name_}")
   done < <(gh_doomed "$host" "$now")
 
   if (( ${#doomed[@]} == 0 )); then
-    ok "nothing to reap for ${host}"
+    ok "nothing to reap for ${host} at ${GHA_WHERE}"
     return 0
   fi
 
   seen=$(jq 'length' <<<"$GH_RUNNERS" 2>/dev/null || echo '?')
-  echo "  ${#doomed[@]} offline registration(s) from ${host} (scanned ${seen} runners, all pages):"
+  echo "  ${#doomed[@]} offline registration(s) from ${host} at ${GHA_WHERE} (scanned ${seen} runners, all pages):"
   for e in "${doomed[@]:0:8}"; do echo "    - ${e#*:}"; done
   (( ${#doomed[@]} > 8 )) && echo "    ... and $(( ${#doomed[@]} - 8 )) more"
   echo
@@ -250,22 +429,39 @@ vendor_reap() {
   gh_list_runners || { ok "reaped ${done_n}"; return 0; }
   left=$(gh_count "$host" offline)
   if (( left == 0 )); then
-    ok "reaped ${done_n}; verified none remain for ${host}"
+    ok "reaped ${done_n}; verified none remain for ${host} at ${GHA_WHERE}"
   else
-    warn "reaped ${done_n}; ${left} still offline (minted in the last 5 min, or deletion failed)"
+    warn "reaped ${done_n}; ${left} still offline at ${GHA_WHERE} (minted in the last 5 min, or deletion failed)"
   fi
   return 0
 }
 
-# The janitor's GitHub half. Logs through the janitor's own `log`, which
-# reaches the journal under the janitor's name.
-vendor_janitor() {
-  local path exp_s days orphans count=0 rid
-  if (( $# )); then
-    log "Most common cause: the admin PAT in ${RUNNER_CONFIG_DIR}/pat expired or was revoked."
+# Delete offline JIT registrations this host has leaked, at every registration.
+vendor_reap() {
+  local name
+  local -a names=()
+  head1 "Reaping orphan runner registrations"
+  gh_reap_one ""
+  [[ -r "${RUNNER_CONFIG_DIR}/env" ]] || return 0
+  # Never a `while read` loop: it would take over stdin, and confirm, seeing no
+  # terminal there, would answer its own question with yes.
+  mapfile -t names < <(gh_registrations)
+  for name in "${names[@]}"; do gh_reap_one "$name"; done
+  return 0
+}
+
+# gh_janitor_one <name> - the janitor's pass over one registration ("" for
+# the main one)
+gh_janitor_one() {
+  local name="$1" path exp_s days orphans count=0 rid
+  if [[ -n "$name" ]]; then
+    gh_load "$name" || { log "no configuration for the registration ${name}"; return 0; }
+    # Never the main PAT instead: it belongs to another organisation.
+    [[ -n "${GHA_PAT:-}" ]] || { log "NO ADMIN PAT FOR ${GHA_WHERE} (${GHA_PAT_FILE}): its runners cannot register. Fix: converge with its pat"; return 0; }
+  else
+    gh_load || return 0
+    [[ -n "${GHA_PAT:-}" ]] || return 0
   fi
-  gh_load || return 0
-  [[ -n "${GHA_PAT:-}" ]] || return 0
   path=$(gh_runners_path)
 
   # ---- PAT health ----
@@ -278,13 +474,13 @@ vendor_janitor() {
         exp_s=$(date -d "$GH_PAT_EXPIRY" +%s 2>/dev/null || echo 0)
         if (( exp_s > 0 )); then
           days=$(( (exp_s - $(date +%s)) / 86400 ))
-          (( days <= 14 )) && log "ADMIN PAT EXPIRES IN ${days} DAY(S) (${GH_PAT_EXPIRY}) - rotate it or every runner here stops registering"
+          (( days <= 14 )) && log "ADMIN PAT FOR ${GHA_WHERE} EXPIRES IN ${days} DAY(S) (${GH_PAT_EXPIRY}) - rotate it or every runner registering there stops"
         fi
       fi ;;
-    401) log "ADMIN PAT REJECTED (401): expired or revoked. Runners will stop registering. Fix: playbooks/rotate_github_pat.yaml" ;;
-    403) log "ADMIN PAT LACKS RUNNER-ADMIN PERMISSION (403). Fix: playbooks/rotate_github_pat.yaml" ;;
-    000) log "could not reach api.github.com to check the admin PAT" ;;
-    *)   log "unexpected HTTP ${GH_CODE} checking the admin PAT" ;;
+    401) log "ADMIN PAT FOR ${GHA_WHERE} REJECTED (401): expired or revoked. Runners will stop registering. Fix: playbooks/rotate_github_pat.yaml" ;;
+    403) log "ADMIN PAT FOR ${GHA_WHERE} LACKS RUNNER-ADMIN PERMISSION (403). Fix: playbooks/rotate_github_pat.yaml" ;;
+    000) log "could not reach api.github.com to check the admin PAT for ${GHA_WHERE}" ;;
+    *)   log "unexpected HTTP ${GH_CODE} checking the admin PAT for ${GHA_WHERE}" ;;
   esac
 
   # ---- orphan JIT registrations ----
@@ -300,8 +496,24 @@ vendor_janitor() {
       gh_api DELETE "${GH_RUNNERS_PATH}/${rid}"
       [[ "$GH_CODE" == 2* ]] && count=$(( count + 1 ))
     done
-    (( count > 0 )) && log "reaped ${count} orphan JIT registration(s)"
+    (( count > 0 )) && log "reaped ${count} orphan JIT registration(s) at ${GHA_WHERE}"
   fi
+  return 0
+}
+
+# The janitor's GitHub half. Logs through the janitor's own `log`, which
+# reaches the journal under the janitor's name.
+vendor_janitor() {
+  local name more
+  local -a names=()
+  if (( $# )); then
+    more=$(gh_registrations)
+    log "Most common cause: the admin PAT in ${RUNNER_CONFIG_DIR}/pat${more:+ (or, for a runner of a further registration, its own in $(gh_registrations_dir))} expired or was revoked."
+  fi
+  gh_janitor_one ""
+  [[ -r "${RUNNER_CONFIG_DIR}/env" ]] || return 0
+  mapfile -t names < <(gh_registrations)
+  for name in "${names[@]}"; do gh_janitor_one "$name"; done
   return 0
 }
 

@@ -6,7 +6,9 @@
 # root by the runner_github role from roles/runner_github/files/gha-jitconfig.sh.
 #
 # Reads ${RUNNER_CONFIG_DIR}/env and /pat (/etc/github-runner, in the
-# installer's exact format) for what to register, and host.env for where.
+# installer's exact format) for what to register, or, for a runner given to a
+# further registration, that registration's own env and PAT (REGISTRATIONS in
+# vendor.sh, which defines the lookup); host.env for where.
 set -euo pipefail
 
 # shellcheck source=../../runner_host/files/lib.sh
@@ -43,28 +45,31 @@ runner_labels() {
   printf '%s\n' "$list"
 }
 
-# The env file keeps the installer's exact keys, RUNNER_BASE among them, so a
-# rollback to the installer still finds what it wrote. host.env is where the
-# paths come from, so its RUNNER_BASE is the one kept.
-load_github_env() {
-  local base="$RUNNER_BASE"
-  # shellcheck source=/dev/null
-  . "${RUNNER_CONFIG_DIR}/env"
-  RUNNER_BASE="$base"
-}
-
 main() {
-  local n="${1:-}" pat u url labels body resp jit f
+  local n="${1:-}" reg u url labels body resp jit f
   [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "usage: ${0##*/} <runner-number>"
   load_host_env || die "cannot read ${RUNNER_HOST_ENV:-/etc/runner-hardening/host.env}"
-  load_github_env
+  load_vendor
+  has_hook gh_load || die "no GitHub hooks beside lib.sh (vendor.sh)"
 
   # Wait before minting only if the last cycles ran no job; see RESTART BACKOFF
   # in lib.sh. Waiting here, before any registration exists, also means a
   # `systemctl stop` cuts the wait short instead of sitting it out.
   wait_out_backoff "$(run_dir)/${n}.fails"
 
-  pat="$(< "${RUNNER_CONFIG_DIR}/pat")"
+  # Looked up only now: the wait can last minutes, and a converge or a rotation
+  # meanwhile may have moved this runner or replaced its PAT.
+  reg=$(gh_registration_of "$n") \
+    || die "runner ${n} is given to no registration: neither $(gh_registrations_dir)/main nor any .env there names it. Converge this host"
+  if [[ -n "$reg" ]]; then
+    gh_load "$reg" || die "runner ${n} is given to the registration ${reg}, which has no complete configuration at $(gh_registrations_dir)/${reg}.env"
+    # Never the main PAT instead: it is another organisation's.
+    [[ -n "$GHA_PAT" ]] || die "no admin PAT for the registration ${GHA_WHERE} (runner ${n}): ${GHA_PAT_FILE} is missing or empty"
+  else
+    gh_load || die "cannot read ${RUNNER_CONFIG_DIR}/env"
+    [[ -n "$GHA_PAT" ]] || die "no admin PAT at ${GHA_PAT_FILE}"
+  fi
+
   u=$(runner_user "$n")
 
   # A PAT passed as `-H "Authorization: ..."` is readable by every local user
@@ -74,7 +79,7 @@ main() {
   # A global, not a local: the EXIT trap fires after main has returned.
   AUTH=$(mktemp)
   trap 'rm -f "$AUTH"' EXIT
-  printf 'Authorization: Bearer %s\n' "$pat" > "$AUTH"
+  printf 'Authorization: Bearer %s\n' "$GHA_PAT" > "$AUTH"
 
   if [[ "$GHA_SCOPE" == "org" ]]; then
     url="https://api.github.com/orgs/${GHA_ORG}/actions/runners/generate-jitconfig"
@@ -109,9 +114,15 @@ main() {
 
   # Record the registration id so ExecStopPost can delete it. Without this, a
   # runner that never comes online leaves an offline registration behind on
-  # every single start attempt.
-  jq -er '.runner.id' <<<"$resp" > "$(run_dir)/${n}.id" 2>/dev/null || true
-  chmod 0600 "$(run_dir)/${n}.id" 2>/dev/null || true
+  # every single start attempt. And where it was minted: by the time the unit
+  # stops, a converge may have given this runner to another registration, and
+  # the id means nothing, or another runner, there. The place goes first, and
+  # without it no id is kept, so an id never stands beside the wrong place.
+  rm -f "$(run_dir)/${n}.id"
+  if (umask 077; printf '%s\n' "$reg" > "$(run_dir)/${n}.reg") 2>/dev/null; then
+    jq -er '.runner.id' <<<"$resp" > "$(run_dir)/${n}.id" 2>/dev/null || true
+    chmod 0600 "$(run_dir)/${n}.id" 2>/dev/null || true
+  fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

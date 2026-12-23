@@ -5,7 +5,7 @@
 # limits); _runner_host_current_slice, the old runners' slice as it is now (''
 # when there is none); _runner_host_current_aggregate, the user.slice drop-in
 # that caps all of CI as it is now ('' when there is none, the default);
-# runner_instances, runner_rp_fair, runner_rp_ceilings and runner_rp_aggregate.
+# runner_instances, runner_rp_fairs, runner_rp_ceilings and runner_rp_aggregate.
 #
 # A daemon-reload applies a lower MemoryMax or MemoryLow to a running unit at
 # once: a busy job is reclaimed below what it holds, or OOM-killed, on the spot.
@@ -44,7 +44,7 @@
       {%- set kept = now.n in runner_instances -%}
       {%- if slice_lowered
             or (kept and now.max >= 0 and (runner_rp_ceilings[now.n - 1] | int) < now.max)
-            or (kept and now.low >= 0 and (runner_rp_fair | int) < now.low) -%}
+            or (kept and now.low >= 0 and (runner_rp_fairs[now.n - 1] | int) < now.low) -%}
       {%- set _ = out.append(now.n) -%}
       {%- endif -%}
       {%- endfor -%}

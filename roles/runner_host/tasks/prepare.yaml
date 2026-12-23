@@ -14,6 +14,9 @@
 - name: 'Work out the runner count'
   ansible.builtin.import_tasks: 'count.yaml'
 
+- name: 'Check the memory limits'
+  ansible.builtin.import_tasks: 'memory_limits.yaml'
+
 - name: 'Look at what is already on this host'
   ansible.builtin.import_tasks: 'discover.yaml'
 

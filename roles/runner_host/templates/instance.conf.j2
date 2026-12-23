@@ -24,11 +24,11 @@ Environment=XDG_RUNTIME_DIR=/run/user/{{ _runner_host_uid }}
 # already bounds this unit and the containers together.
 CPUWeight=100
 IOWeight=100
-MemoryLow={{ runner_rp_fair }}M
+MemoryLow={{ runner_rp_fairs[(_runner_host_n | int) - 1] }}M
 MemoryMax={{ runner_rp_ceilings[(_runner_host_n | int) - 1] }}M
-{% if runner_rp_codeql | string | length > 0 %}
+{% if runner_rp_codeqls[(_runner_host_n | int) - 1] | string | length > 0 %}
 # What a CodeQL analysis may use; see roles/runner_host/tasks/policy.yaml.
-Environment=CODEQL_RAM={{ runner_rp_codeql }}
+Environment=CODEQL_RAM={{ runner_rp_codeqls[(_runner_host_n | int) - 1] }}
 {% endif %}
 {% if runner_trust == 'internal' %}
 # Tool installs (setup-* actions, Azure Pipelines tool installers) land in this

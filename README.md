@@ -180,6 +180,7 @@ shows each one in place.
 | `runner_heavy_runners`            | `1`                          | how many runners, from runner 1, also take heavy jobs; `0` for none — see [Memory](#memory) |
 | `runner_codeql_ram`               | `auto`                       | the `CODEQL_RAM`, in MB, every job sees: `auto` sizes it from the box, `off` leaves CodeQL to size itself |
 | `runner_slice_ceiling`            | `none`                       | which runners may grow to the whole aggregate budget instead of the usual per-runner ceiling: `none`, `heavy` or `all` — see [Memory](#memory) |
+| `runner_memory_limits`            | `{}`                         | `{runner number: MB}`, such as `{3: 3072}`: the most that runner and its containers may ever use, whatever `runner_slice_ceiling` says. A runner number the host does not have, or a value that is not a whole number of at least `1024`, stops the converge before it changes the host — see [Memory](#memory) |
 | `runner_old_users`                | `[]`                         | over-privileged accounts to de-privilege, named explicitly: the converge reports the candidates it finds and touches only the accounts listed here. Each is removed from `sudo`, `docker`, `lxd` and the other root-equivalent groups, locked, its processes killed, and its caches cleared as that account, never as root; its home is left for you to delete. A listed account that is protected is left alone, and the summary names it beside the accounts it did de-privilege |
 | `runner_force_deprivilege`        | `false`                      | de-privilege an account the role protects — uid 1000, a `NOPASSWD` sudoer, an `authorized_keys` owner, an active session. Read the warning first |
 | `runner_drain_timeout`            | `1800`                       | seconds a drain lets running jobs finish before it stops their runners anyway |
@@ -304,6 +305,83 @@ network's resolvers alone; so does `playbooks/uninstall.yaml`.
 | `runner_github_pat`          | (undefined) | the admin PAT. Given, it is checked and written `0600 root:root` to `/etc/github-runner/pat`, replacing the stored one; undefined or empty, each host reuses the PAT it stores — see [Secrets](#secrets) |
 | `runner_github_validate_pat` | `true`      | check the PAT against the GitHub API before anything changes |
 | `runner_github_new_pat`      | (undefined) | the replacement admin PAT, read only by `playbooks/rotate_github_pat.yaml` |
+| `runner_github_rotate_registration` | (empty) | read only by `playbooks/rotate_github_pat.yaml`: empty rotates the main PAT; the organisation (or `<owner>/<repo>`) of a further registration rotates that one's instead |
+| `runner_github_more_registrations` | `[]` | further registrations, each giving some runners of a host to another organisation with that organisation's own admin PAT — see [Sharing a host between two organisations](#sharing-a-host-between-two-organisations). Every runner no entry names registers as above |
+
+#### Sharing a host between two organisations
+
+GitHub does not let two organisations share an organisation-level runner, so a
+company with two organisations that wants both to build on the same hosts gives
+some runners of each host to the second one. Each entry of
+`runner_github_more_registrations` names a place and the runners that register
+there:
+
+| Key        | Default                  | Meaning |
+|------------|--------------------------|---------|
+| `org`      | (required)               | the organisation, or the owner when `scope` is `repo` |
+| `scope`    | `org`                    | `org` or `repo` |
+| `repo`     | (none)                   | the repository, required only when `scope` is `repo` |
+| `group_id` | `1`                      | the runner group, in *that* organisation; `1` is *Default* |
+| `labels`   | `runner_github_labels`   | the labels its runners register with |
+| `runners`  | (required)               | the runner numbers of this host that register there, such as `[5]` |
+| `pat`      | (undefined)              | that organisation's admin PAT. Given, it is checked against the API before anything changes and written `0600 root:root` to `/etc/github-runner/registrations/<name>.pat`; undefined or empty, the host keeps the one it stores for this entry, as with `runner_github_pat` |
+
+```yaml
+# group_vars/github_runners.yaml: on every host, runner 4 builds for second-org
+runner_count: 4
+runner_github_org: 'your-org'
+runner_github_pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_PAT', default=undef()) }}"
+runner_github_more_registrations:
+  - org: 'second-org'
+    runners: [4]
+    group_id: 1
+    labels: 'self-hosted,linux,x64,internal'
+    pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_SECOND_PAT', default=undef()) }}"
+```
+
+Runners 1 to 3 register at `your-org` with its PAT, and runner 4 at
+`second-org` with its own: `gha-jitconfig`, `gha-jitreap`, the janitor and
+`gha-admin verify`, `diagnose` and `reap` each take a runner's registration
+and that registration's PAT. A PAT never goes to the wrong organisation: an
+entry with no PAT given and none stored stops the converge, naming the entry,
+and a runner whose registration has no PAT file fails its start with the same
+message rather than trying the main PAT. A runner's registration is recorded
+where it is minted, so a runner moved from one organisation to the other is
+still deleted where it registered.
+
+- **The `heavy` label follows the runner number, not the organisation.** Runners
+  1 to `runner_heavy_runners` take it wherever they register: give runner 1 to
+  `second-org` and the heavy slot of that host goes with it, and `your-org`'s
+  `[…, heavy]` jobs no longer run there. Give the second organisation a runner
+  above `runner_heavy_runners` to keep the slot where it is.
+- **The converge stops before it changes the host** on a runner number outside
+  `1..runner_count`, the same runner in two entries, two entries for the same
+  place (names are not case-sensitive), an entry for the main registration, a
+  missing `org`, a `repo` scope without `repo`, or an unknown key.
+- **Nothing changes without it.** Left empty, `/etc/github-runner/env` and
+  `/etc/github-runner/pat` stay byte for byte what they were, the installer's
+  format, and no `registrations/` directory exists. An entry removed from the
+  inventory has its two files, its PAT among them, removed by the next
+  converge, and the directory goes with the last one.
+- **A runner that changes registration restarts only when idle**, like any other
+  change of the answers; a busy one moves after its job. If a converge fails
+  before that restart, an idle runner stays registered where it was:
+  `gha-admin verify` names it, and `gha-admin restart-idle` moves it.
+- **A runner is never handed to the main organisation by accident.** With
+  further registrations the host also stores which runners the main one keeps
+  (`registrations/main`), and a runner no file names fails its start instead of
+  registering anywhere.
+- **Changing which organisation is the main one needs its PAT.** While
+  organisations share a host, or did until this converge, a changed
+  `runner_github_org` without `runner_github_pat` is refused: the PAT stored for
+  the old one is never used at the new one. Drain the host first
+  (`playbooks/drain.yaml`): a converge stores the new main PAT some minutes
+  before the new organisation.
+- **The new runner need not take memory from the others:** see
+  [`runner_memory_limits`](#memory).
+- **Rotate its PAT** with `playbooks/rotate_github_pat.yaml` and
+  `runner_github_rotate_registration: 'second-org'`, or converge with a new
+  `pat`.
 
 ### Azure Pipelines (`runner_azure_devops`)
 
@@ -387,7 +465,11 @@ the controller holds no copy of the admin token at all. A host with nothing
 stored stops before it changes anything and says what to supply.
 `runner_azp_pat` works the same way, from `RUNNER_AZP_PAT`, and so does
 `runner_github_new_pat`, the replacement token only
-`playbooks/rotate_github_pat.yaml` reads, from `RUNNER_GITHUB_NEW_PAT`.
+`playbooks/rotate_github_pat.yaml` reads, from `RUNNER_GITHUB_NEW_PAT`. So does
+the `pat` of each entry of `runner_github_more_registrations`, from a variable
+of its own, such as `RUNNER_GITHUB_SECOND_PAT`: it is stored, root-only, at
+`/etc/github-runner/registrations/<name>.pat` and only ever sent to its own
+organisation.
 
 Two other sources work as well:
 
@@ -433,7 +515,7 @@ is how Ubuntu ships it.
 | `playbooks/verify.yaml`            | `runner_hosts`        | post-flight checks; changes nothing, and fails each host whose checks fail |
 | `playbooks/diagnose.yaml`          | `runner_hosts`        | why a runner will not stay up: unit state, job-less starts, disk and cache sizes, the journal, the runner's own `_diag` log |
 | `playbooks/drain.yaml`             | `runner_hosts`        | lets each runner finish the job it is on, then keeps it stopped |
-| `playbooks/rotate_github_pat.yaml` | `github_runners`      | checks `runner_github_new_pat` against the API on each host, for the scope stored there, then swaps it in atomically |
+| `playbooks/rotate_github_pat.yaml` | `github_runners`      | checks `runner_github_new_pat` against the API on each host, for the scope stored there, then swaps it in atomically; `runner_github_rotate_registration` picks a further registration's PAT instead of the main one |
 | `playbooks/uninstall.yaml`         | `runner_hosts`        | drains, then removes every runner, user, home, unit and helper the roles created |
 
 ```bash
@@ -493,7 +575,8 @@ and a busy one picks it up when its job ends. Two changes cannot wait for that,
 so they drain the runners they touch first — each finishes the job it is on,
 bounded by `runner_drain_timeout` — and put them back if anything fails:
 
-- a lower `MemoryMax` or `MemoryLow` for a runner, because systemd applies
+- a lower `MemoryMax` or `MemoryLow` for a runner, a new `runner_memory_limits`
+  entry included, because systemd applies
   cgroup limits to a running unit the moment it reloads, under the job;
 - a new runner release, which replaces the runner's tree: the new one is
   staged beside it and renamed into place.
@@ -667,7 +750,7 @@ each cap as the kernel holds it.
 What the cap cannot do is choose which jobs share it. A CodeQL analysis sizes
 itself from the whole machine rather than from its runner, and on a mid-sized
 codebase it fills its runner's memory ceiling and swaps on top: two of them on
-one box overrun the aggregate, swap fills, and the kernel kills one. Three variables
+one box overrun the aggregate, swap fills, and the kernel kills one. Four variables
 keep them apart:
 
 - **`runner_heavy_runners`** (default `1`): runners 1 to N also take heavy jobs —
@@ -692,6 +775,18 @@ keep them apart:
   fair share, everything but the reserve.) The aggregate still caps all runners
   together, so the cost falls on whatever shares the box: a job beside a lifted
   runner can be reclaimed or OOM-killed sooner.
+- **`runner_memory_limits`** (default `{}`): the most a chosen runner may ever
+  use, in MB, such as `{3: 3072}` for a runner added to a box whose memory is
+  already spoken for. Its `MemoryMax`, on the unit and on its user's slice, is
+  the smaller of the limit and the usual ceiling, and the limit wins over
+  `runner_slice_ceiling`. Its guaranteed share and the `CODEQL_RAM` its jobs see
+  stay within the limit too, and what it gives up of its share is divided
+  between the runners without a limit, up to their own ceilings. With
+  `runner_codeql_ram: 'off'` its jobs see no `CODEQL_RAM` either, so keep CodeQL
+  off that runner. The limit is on memory, not swap. A job that needs more is
+  OOM-killed at the limit, so give such a runner labels that only light jobs ask
+  for. An extra runner still counts in the fair share and in the reserve for the
+  OS, so the others are guaranteed a little less than without it.
 
 Like every variable, they take effect at the next converge: idle runners pick
 the new policy up at once, busy ones after their job. A converge that lowers a

@@ -1,7 +1,8 @@
 ---
 # Proves the pure task files of runner_host - the memory policy, the runner
 # count, the instances found, the legacy services and the runners a lower
-# limit would hit - against the installer's own arithmetic.
+# limit would hit - against the installer's own arithmetic, and the
+# per-runner limits, which it never had, against numbers worked out by hand.
 # Every expected number below was produced by harden-gha-runners.sh's
 # compute_resource_policy, codeql_ram_budget, runner_ceiling and
 # instances_above; the first thirteen policy cases are the ones its own test
@@ -44,6 +45,31 @@
       - {name: 'a heavy count with a leading zero is decimal', mem: 257000, count: 33, heavy: '08', codeql: 'auto', slice: 'heavy', fair: 7556, ceiling: 211969, aggregate: 252676, sysmin: 768, codeql_ram: '28384', ceilings: "{{ [252676] * 8 + [211969] * 25 }}"}
       - {name: 'the OS floor just under 8000 MB', mem: 7999, count: 2, heavy: 1, codeql: 'auto', slice: 'none', fair: 3287, ceiling: 5588, aggregate: 6775, sysmin: 512, codeql_ram: '5588', ceilings: [5588, 5588]}
       - {name: 'the OS floor at 8000 MB', mem: 8000, count: 2, heavy: 1, codeql: 'auto', slice: 'none', fair: 3288, ceiling: 5589, aggregate: 6776, sysmin: 768, codeql_ram: '5589', ceilings: [5589, 5589]}
+      # runner_memory_limits, which the installer never had. fairs and codeqls,
+      # left out above, are then the fair share and the budget for every runner.
+      - {name: 'a limit caps one runner, and its spare share goes to the others', mem: 11955, count: 3, heavy: 1, codeql: 'auto', slice: 'none', limits: {3: 3072}, fair: 3443, ceiling: 8781, aggregate: 10631, sysmin: 768, codeql_ram: '8583', ceilings: [8781, 8781, 3072], fairs: [3628, 3628, 3072], codeqls: ['8583', '8583', '3072']}
+      - {name: 'a limit wins over a lifted ceiling', mem: 11955, count: 3, heavy: 1, codeql: 'auto', slice: 'all', limits: {3: 3072}, fair: 3443, ceiling: 8781, aggregate: 10631, sysmin: 768, codeql_ram: '8583', ceilings: [10631, 10631, 3072], fairs: [3628, 3628, 3072], codeqls: ['8583', '8583', '3072']}
+      - {name: 'a limit on the heavy runner wins too, written as strings', mem: 11955, count: 3, heavy: 1, codeql: 'auto', slice: 'heavy', limits: {'1': '2048'}, fair: 3443, ceiling: 8781, aggregate: 10631, sysmin: 768, codeql_ram: '8583', ceilings: [2048, 8781, 8781], fairs: [2048, 4140, 4140], codeqls: ['2048', '8583', '8583']}
+      - {name: 'a limit between the fair share and the ceiling keeps the fair share', mem: 11955, count: 3, heavy: 1, codeql: 'auto', slice: 'none', limits: {2: 5000}, fair: 3443, ceiling: 8781, aggregate: 10631, sysmin: 768, codeql_ram: '8583', ceilings: [8781, 5000, 8781], codeqls: ['8583', '5000', '8583']}
+      - {name: 'a limit above every other number changes nothing', mem: 11955, count: 3, heavy: 1, codeql: 'auto', slice: 'none', limits: {2: 64000}, fair: 3443, ceiling: 8781, aggregate: 10631, sysmin: 768, codeql_ram: '8583', ceilings: [8781, 8781, 8781]}
+      - {name: 'a limit on every runner leaves the spare share to nobody', mem: 11955, count: 2, heavy: 1, codeql: 'auto', slice: 'none', limits: {1: 2048, 2: 3072}, fair: 5265, ceiling: 8951, aggregate: 10731, sysmin: 768, codeql_ram: '8951', ceilings: [2048, 3072], fairs: [2048, 3072], codeqls: ['2048', '3072']}
+      - {name: 'a share that grows stops at its runner ceiling', mem: 11955, count: 2, heavy: 1, codeql: 'off', slice: 'none', limits: {2: 1024}, fair: 5265, ceiling: 8951, aggregate: 10731, sysmin: 768, codeql_ram: '', ceilings: [8951, 1024], fairs: [8951, 1024], codeqls: ['', '']}
+      - {name: 'a codeql budget set by hand is cut by a limit', mem: 7936, count: 3, heavy: 1, codeql: 3000, slice: 'none', limits: {3: 1024}, fair: 2104, ceiling: 5365, aggregate: 6612, sysmin: 512, codeql_ram: '3000', ceilings: [5365, 5365, 1024], fairs: [2644, 2644, 1024], codeqls: ['3000', '3000', '1024']}
+    # A case with refused must be refused with a message holding it.
+    limits_cases:
+      - {name: 'no limit is accepted', limits: {}}
+      - {name: 'limits within the count are accepted, as numbers or strings', limits: {1: 1024, '3': '3072'}}
+      - {name: 'a runner above the count is refused', limits: {4: 3072}, refused: 'No such runner: 4.'}
+      - {name: 'runner 0 is refused', limits: {0: 3072}, refused: 'No such runner: 0.'}
+      - {name: 'a runner that is not a number is refused', limits: {'three': 3072}, refused: 'No such runner: three.'}
+      - {name: 'less than 1024 MB is refused', limits: {3: 1023}, refused: 'No such limit: 1023.'}
+      - {name: 'a fraction is refused', limits: {3: 3072.5}, refused: 'No such limit: 3072.5.'}
+      - {name: 'a unit is refused', limits: {3: '3G'}, refused: 'No such limit: 3G.'}
+      - {name: 'true is refused', limits: {3: true}, refused: 'No such limit: True.'}
+      - {name: 'an empty value is refused', limits: {3: null}, refused: 'No such limit:'}
+      - {name: 'the same runner twice is refused', limits: "{{ {3: 3072, '3': 2048} }}", refused: 'each runner once'}
+      - {name: 'a list is refused', limits: [3072], refused: 'must map runner numbers to MB'}
+      - {name: 'an empty variable is refused', limits: null, refused: 'must map runner numbers to MB'}
     count_cases:
       - {name: 'auto on an 8 GB box with four vCPUs is held by the RAM', count: 'auto', vcpus: 4, mem: 7936, resolved: 3}
       - {name: 'auto on a 12 GB box with eight vCPUs', count: 'auto', vcpus: 8, mem: 11955, resolved: 5}
@@ -172,6 +198,38 @@
           - {n: 3, text: "[Service]\nMemoryLow=2207252480\n"}
         slice: ''
         lowered: [3]
+      - name: 'a new limit drains only the runner it cuts, while the others gain'
+        instances: [1, 2, 3]
+        fairs: [3628, 3628, 3072]
+        ceilings: [8781, 8781, 3072]
+        aggregate: 10631
+        limits:
+          - {n: 1, text: "[Service]\nMemoryLow=3443M\nMemoryMax=8781M\n"}
+          - {n: 2, text: "[Service]\nMemoryLow=3443M\nMemoryMax=8781M\n"}
+          - {n: 3, text: "[Service]\nMemoryLow=3443M\nMemoryMax=8781M\n"}
+        slice: "[Slice]\nMemoryMax=10631M\n"
+        lowered: [3]
+      - name: 'a limit taken away drains only the runners whose share shrinks back'
+        instances: [1, 2, 3]
+        fairs: [3443, 3443, 3443]
+        ceilings: [8781, 8781, 8781]
+        aggregate: 10631
+        limits:
+          - {n: 1, text: "[Service]\nMemoryLow=3628M\nMemoryMax=8781M\n"}
+          - {n: 2, text: "[Service]\nMemoryLow=3628M\nMemoryMax=8781M\n"}
+          - {n: 3, text: "[Service]\nMemoryLow=3072M\nMemoryMax=3072M\n"}
+        slice: "[Slice]\nMemoryMax=10631M\n"
+        lowered: [1, 2]
+      - name: 'an unchanged limit drains nothing'
+        instances: [1, 2, 3]
+        fairs: [3628, 3628, 3072]
+        ceilings: [8781, 8781, 3072]
+        aggregate: 10631
+        limits:
+          - {n: 1, text: "[Service]\nMemoryLow=3628M\nMemoryMax=8781M\n"}
+          - {n: 3, text: "[Slice]\nMemoryLow=3072M\nMemoryMax=3072M\n"}
+        slice: "[Slice]\nMemoryMax=10631M\n"
+        lowered: []
       - name: 'a first converge has nothing to compare'
         instances: [1, 2, 3]
         fair: 2104
@@ -191,6 +249,13 @@
       loop_control:
         loop_var: 'policy_case'
         label: "{{ policy_case.name }}"
+
+    - name: 'Check each memory limits case'
+      ansible.builtin.include_tasks: 'limits_case.yaml'
+      loop: "{{ limits_cases }}"
+      loop_control:
+        loop_var: 'limits_case'
+        label: "{{ limits_case.name }}"
 
     - name: 'Check each surplus case'
       ansible.builtin.include_tasks: 'surplus_case.yaml'

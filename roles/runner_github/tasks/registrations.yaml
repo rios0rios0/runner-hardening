@@ -1,0 +1,240 @@
+---
+# Pure: set_fact and assert only, no host access (test/ansible/registrations.yaml
+# drives it). Checks runner_github_more_registrations against the main
+# registration and the runner count, and sets _runner_github_registrations:
+# one entry each, in the order given, with
+#   index      its place in runner_github_more_registrations, where its pat is read
+#   name       the file name on the host: the organisation, or <owner>+<repo>,
+#              lower-cased, because GitHub's names are not case-sensitive
+#   where      the organisation, or <owner>/<repo>, as written, for messages
+#   scope, org, repo, group_id, labels, runners   what its env file holds
+#   pat_given  whether the entry carries its own PAT
+# and _runner_github_main_runners, the runners no entry names.
+# Inputs: runner_github_more_registrations, runner_github_scope,
+# runner_github_org, runner_github_repo, runner_github_labels, runner_github_pat,
+# runner_count_resolved, and from validate.yaml _runner_github_stored_main (the
+# main registration this host stores, named as below; '' for none) and
+# _runner_github_stored_more (whether it stores further ones).
+#
+# Each answer is checked with the main registration's own patterns: the env
+# file is sourced by root scripts, so a value that could close its quotes or
+# expand is refused here rather than trusted there. The entries' PATs never
+# enter a fact, a loop item or a message: the checks below loop over a copy
+# that holds only whether each one is given and well formed.
+
+- name: 'Check that the further registrations are a list of entries'
+  ansible.builtin.assert:
+    that: >-
+      runner_github_more_registrations is sequence
+      and runner_github_more_registrations is not string
+      and runner_github_more_registrations is not mapping
+      and runner_github_more_registrations | reject('mapping') | list | length == 0
+    fail_msg: >-
+      runner_github_more_registrations must be a list of entries, each with at least
+      org and runners, such as [{org: 'second-org', runners: [5]}]; [] for none.
+    quiet: true
+
+- name: 'Copy the further registrations without their PATs'
+  ansible.builtin.set_fact:
+    _runner_github_more_entries: >-
+      {%- set out = [] -%}
+      {%- for r in runner_github_more_registrations -%}
+      {%-   set pat = r.pat | default('', true) | string | trim -%}
+      {%-   set _ = out.append({
+             'index': loop.index0,
+             'keys': r.keys() | list,
+             'org': r.org | default(''),
+             'scope': r.scope | default('org'),
+             'repo': r.repo | default(''),
+             'group_id': r.group_id | default(1),
+             'labels': r.labels | default(runner_github_labels),
+             'runners': r.runners | default([]),
+             'pat_given': pat | length > 0,
+             'pat_ok': pat is match('^\S+$')}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: 'Check that each further registration uses only known keys'
+  ansible.builtin.assert:
+    that: "item['keys'] | difference(['org', 'scope', 'repo', 'group_id', 'labels', 'runners', 'pat']) | length == 0"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} has
+      {{ item['keys'] | difference(['org', 'scope', 'repo', 'group_id', 'labels', 'runners', 'pat']) | join(', ') }},
+      which is not one of org, scope, repo, group_id, labels, runners and pat.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.index + 1 }}"
+
+- name: 'Check the organisation of each further registration'
+  ansible.builtin.assert:
+    that: "item.org is string and item.org is match('^[A-Za-z0-9][A-Za-z0-9_-]*$')"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} needs org: the
+      organisation login, or the repository owner when its scope is repo (letters,
+      digits, - and _ only), got '{{ item.org }}'.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.index + 1 }}"
+
+- name: 'Check the scope of each further registration'
+  ansible.builtin.assert:
+    that: "item.scope in ['org', 'repo']"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} ({{ item.org }}):
+      scope must be org or repo, got '{{ item.scope }}'.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.org }}"
+
+- name: 'Check the repository of each further registration at repository scope'
+  ansible.builtin.assert:
+    that: "item.repo is string and item.repo is match('^[A-Za-z0-9._-]+$')"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} ({{ item.org }}) has
+      scope repo, so repo must name the repository, without its owner (letters,
+      digits, ., - and _ only), got '{{ item.repo }}'.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.org }}"
+  when: "item.scope == 'repo'"
+
+- name: 'Check the runner group of each further registration'
+  ansible.builtin.assert:
+    that: "item.group_id | string is match('^[1-9][0-9]*$')"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} ({{ item.org }}):
+      group_id must be a runner group id of that organisation, a positive whole
+      number (1 is Default), got '{{ item.group_id }}'.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.org }}"
+
+- name: 'Check the labels of each further registration'
+  ansible.builtin.assert:
+    that: "item.labels is string and item.labels is match('^[A-Za-z0-9._:/+=@-]+(,[A-Za-z0-9._:/+=@-]+)*$')"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} ({{ item.org }}):
+      labels must be comma-separated labels with no spaces, got '{{ item.labels }}'.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.org }}"
+
+# The count is the one prepare will resolve, worked out early for this check:
+# a runner the host does not have would register nowhere, and one listed twice
+# would mint at two organisations with one name.
+- name: 'Check the runners of each further registration'
+  ansible.builtin.assert:
+    that: >-
+      item.runners is sequence and item.runners is not string and item.runners is not mapping
+      and item.runners | length > 0
+      and item.runners | map('string') | reject('match', '^[1-9][0-9]*$') | list | length == 0
+      and item.runners | map('int') | select('gt', runner_count_resolved | int) | list | length == 0
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} ({{ item.org }}):
+      runners must list the runners of this host that register there, each from 1
+      to {{ runner_count_resolved }} (its runner count), got {{ item.runners }}.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.org }}"
+
+- name: 'Check the PAT of each further registration fits on one header line'
+  ansible.builtin.assert:
+    # gha-jitconfig writes it into an `Authorization: Bearer` header file, so
+    # whitespace inside would end the header and start another.
+    that: "not item.pat_given or item.pat_ok"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} ({{ item.org }}):
+      pat must be a single token, with no whitespace inside it.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.org }}"
+
+- name: 'Work out the further registrations'
+  ansible.builtin.set_fact:
+    _runner_github_registrations: >-
+      {%- set out = [] -%}
+      {%- for e in _runner_github_more_entries -%}
+      {%-   set repo_scope = e.scope == 'repo' -%}
+      {%-   set _ = out.append({
+             'index': e.index,
+             'name': (e.org ~ ('+' ~ e.repo if repo_scope else '')) | lower,
+             'where': e.org ~ ('/' ~ e.repo if repo_scope else ''),
+             'scope': e.scope,
+             'org': e.org,
+             'repo': e.repo if repo_scope else '',
+             'group_id': e.group_id | int,
+             'labels': e.labels,
+             'runners': e.runners | map('int') | list,
+             'pat_given': e.pat_given}) -%}
+      {%- endfor -%}
+      {{ out }}
+    _runner_github_main_name: >-
+      {{ (runner_github_org ~ ('+' ~ runner_github_repo if runner_github_scope == 'repo' else '')) | lower }}
+
+- name: 'Check that no runner is given to two registrations'
+  ansible.builtin.assert:
+    that: "_runner_github_twice | length == 0"
+    fail_msg: >-
+      runner_github_more_registrations gives runner(s) {{ _runner_github_twice | join(', ') }}
+      more than once: each runner registers in one place.
+    quiet: true
+  vars:
+    _runner_github_twice: >-
+      {%- set seen = [] -%}{%- set twice = [] -%}
+      {%- for n in _runner_github_registrations | map(attribute='runners') | flatten -%}
+      {%-   if n in seen and n not in twice -%}{%- set _ = twice.append(n) -%}{%- endif -%}
+      {%-   set _ = seen.append(n) -%}
+      {%- endfor -%}
+      {{ twice }}
+
+- name: 'Check that no two further registrations are the same place'
+  ansible.builtin.assert:
+    that: "_runner_github_names | length == _runner_github_names | unique | length"
+    fail_msg: >-
+      runner_github_more_registrations names
+      {{ _runner_github_registrations | map(attribute='where') | join(', ') }}: one of them
+      twice (names are not case-sensitive). Put all its runners in one entry.
+    quiet: true
+  vars:
+    _runner_github_names: "{{ _runner_github_registrations | map(attribute='name') | list }}"
+
+- name: 'Check that no further registration is the main one'
+  ansible.builtin.assert:
+    that: "_runner_github_main_name not in _runner_github_registrations | map(attribute='name') | list"
+    fail_msg: >-
+      runner_github_more_registrations has an entry for
+      {{ runner_github_org ~ (('/' ~ runner_github_repo) if runner_github_scope == 'repo' else '') }},
+      which is where runner_github_org already registers every runner no entry
+      names. Remove that entry.
+    quiet: true
+
+- name: 'List the runners the main registration keeps'
+  ansible.builtin.set_fact:
+    _runner_github_main_runners: >-
+      {{ range(1, (runner_count_resolved | int) + 1)
+         | difference(_runner_github_registrations | map(attribute='runners') | flatten) | list }}
+
+# The stored main PAT carries no name, unlike a further registration's: swap the
+# two organisations in the inventory, or promote the second one, and the first
+# one's token would be used at the second. Only where organisations share the
+# host: elsewhere one PAT for a changed place keeps working as it always has.
+- name: 'Refuse to use the stored main PAT at another organisation'
+  ansible.builtin.assert:
+    that: >-
+      (runner_github_pat | default('', true) | string | trim) | length > 0
+      or _runner_github_stored_main | default('') in ['', _runner_github_main_name]
+    fail_msg: >-
+      This host stores a main PAT for {{ _runner_github_stored_main | default('') | replace('+', '/') }}, and the
+      inventory now makes {{ _runner_github_main_name | replace('+', '/') }} the main registration. Organisations
+      share this host, so give runner_github_pat, the admin PAT of the new one:
+      the stored PAT is never used at another organisation.
+    quiet: true
+  when: "_runner_github_registrations | length > 0 or _runner_github_stored_more | default(false)"

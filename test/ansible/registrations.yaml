@@ -1,0 +1,244 @@
+---
+# Proves runner_github_more_registrations: what registrations.yaml works out
+# from each answer, and every answer it refuses before the converge touches a
+# host. Runs as non-root, offline, on the controller:
+#
+#   ansible-playbook test/ansible/registrations.yaml
+- name: 'Prove the further registrations and what they refuse'
+  hosts: 'localhost'
+  connection: 'local'
+  gather_facts: false
+  vars:
+    # Hermetic whatever the configured inventory says about localhost.
+    ansible_connection: 'local'
+    ansible_become: false
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    runner_github_dir: "{{ playbook_dir }}/../../roles/runner_github"
+    runner_github_tasks: "{{ runner_github_dir }}/tasks"
+    # main_* is the main registration (your-org at org scope when left out),
+    # count the host's runner count (6 when left out). A case with refused
+    # must be refused with a message holding it.
+    registrations_cases:
+      - name: 'no further registration works out none'
+        more: []
+        registrations: []
+        kept: [1, 2, 3, 4, 5, 6]
+      - name: 'without further registrations, a changed main place keeps the stored PAT, as before'
+        more: []
+        registrations: []
+        stored_main: 'old-org'
+      - name: 'the main PAT this host stores is kept while its place is the same'
+        more: [{org: 'second-org', runners: [5]}]
+        stored_main: 'your-org'
+        kept: [1, 2, 3, 4, 6]
+        registrations:
+          - {name: 'second-org', where: 'second-org', scope: 'org', org: 'second-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [5], pat_given: false}
+      - name: 'swapping the two organisations with the new main PAT given is accepted'
+        more: [{org: 'second-org', runners: [5]}]
+        stored_main: 'second-org'
+        main_pat: 'fixture-token-placeholder'
+        registrations:
+          - {name: 'second-org', where: 'second-org', scope: 'org', org: 'second-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [5], pat_given: false}
+      - name: 'swapping the two organisations without the new main PAT is refused'
+        more: [{org: 'second-org', runners: [5]}]
+        stored_main: 'second-org'
+        refused: 'the stored PAT is never used at another organisation'
+      - name: 'promoting the second organisation without its PAT is refused'
+        main_org: 'second-org'
+        more: []
+        stored_main: 'your-org'
+        stored_more: true
+        refused: 'the stored PAT is never used at another organisation'
+      - name: 'an organisation with only its runners takes the defaults'
+        more: [{org: 'second-org', runners: [5]}]
+        registrations:
+          - {name: 'second-org', where: 'second-org', scope: 'org', org: 'second-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [5], pat_given: false}
+      - name: 'every key given is kept, and the name is lower-cased'
+        more: [{org: 'Second-Org', scope: 'repo', repo: 'Builds', group_id: '3', labels: 'self-hosted,second', runners: ['6', 4], pat: 'fixture-token-placeholder'}]
+        registrations:
+          - {name: 'second-org+builds', where: 'Second-Org/Builds', scope: 'repo', org: 'Second-Org', repo: 'Builds', group_id: 3, labels: 'self-hosted,second', runners: [6, 4], pat_given: true}
+      - name: 'a repo given at org scope is dropped'
+        more: [{org: 'second-org', repo: 'ignored', runners: [2]}]
+        registrations:
+          - {name: 'second-org', where: 'second-org', scope: 'org', org: 'second-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [2], pat_given: false}
+      - name: 'an empty pat is a pat not given'
+        more: [{org: 'second-org', runners: [1], pat: ''}]
+        registrations:
+          - {name: 'second-org', where: 'second-org', scope: 'org', org: 'second-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [1], pat_given: false}
+      - name: 'two organisations and a repository of the main one are three places'
+        more:
+          - {org: 'second-org', runners: [5]}
+          - {org: 'third-org', runners: [6]}
+          - {org: 'your-org', scope: 'repo', repo: 'example', runners: [4]}
+        registrations:
+          - {name: 'second-org', where: 'second-org', scope: 'org', org: 'second-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [5], pat_given: false}
+          - {name: 'third-org', where: 'third-org', scope: 'org', org: 'third-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [6], pat_given: false}
+          - {name: 'your-org+example', where: 'your-org/example', scope: 'repo', org: 'your-org', repo: 'example', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [4], pat_given: false}
+      - name: 'not a list is refused'
+        more: {org: 'second-org', runners: [5]}
+        refused: 'must be a list of entries'
+      - name: 'an entry that is not a mapping is refused'
+        more: ['second-org']
+        refused: 'must be a list of entries'
+      - name: 'an unknown key is refused'
+        more: [{org: 'second-org', runner: [5]}]
+        refused: 'has runner, which is not one of'
+      - name: 'a missing org is refused'
+        more: [{runners: [5]}]
+        refused: 'entry 1 needs org'
+      - name: 'an org that could close the quotes is refused'
+        more: [{org: 'second"org', runners: [5]}]
+        refused: 'entry 1 needs org'
+      - name: 'an unknown scope is refused'
+        more: [{org: 'second-org', scope: 'enterprise', runners: [5]}]
+        refused: 'scope must be org or repo'
+      - name: 'a repo scope without repo is refused'
+        more: [{org: 'second-org', scope: 'repo', runners: [5]}]
+        refused: 'so repo must name the repository'
+      - name: 'a group that is not a number is refused'
+        more: [{org: 'second-org', group_id: 'Default', runners: [5]}]
+        refused: 'group_id must be a runner group id'
+      - name: 'labels with a space are refused'
+        more: [{org: 'second-org', labels: 'self-hosted, linux', runners: [5]}]
+        refused: 'labels must be comma-separated'
+      - name: 'no runners is refused'
+        more: [{org: 'second-org', runners: []}]
+        refused: 'runners must list the runners'
+      - name: 'runners left out is refused'
+        more: [{org: 'second-org'}]
+        refused: 'runners must list the runners'
+      - name: 'a runner above the count is refused'
+        more: [{org: 'second-org', runners: [7]}]
+        refused: 'each from 1 to 6'
+      - name: 'runner 0 is refused'
+        more: [{org: 'second-org', runners: [0]}]
+        refused: 'each from 1 to 6'
+      - name: 'a runner that is not a number is refused'
+        more: [{org: 'second-org', runners: ['five']}]
+        refused: 'each from 1 to 6'
+      - name: 'runners given as one number rather than a list are refused'
+        more: [{org: 'second-org', runners: 5}]
+        refused: 'runners must list the runners'
+      - name: 'a pat with whitespace inside is refused'
+        more: [{org: 'second-org', runners: [5], pat: "fixture-token-placeholder\nX-Other: 1"}]
+        refused: 'pat must be a single token'
+      - name: 'the same runner in two entries is refused'
+        more: [{org: 'second-org', runners: [4, 5]}, {org: 'third-org', runners: [5, 6]}]
+        refused: 'gives runner(s) 5 more than once'
+      - name: 'the same runner twice in one entry is refused'
+        more: [{org: 'second-org', runners: [5, 5]}]
+        refused: 'gives runner(s) 5 more than once'
+      - name: 'two entries for the same organisation are refused, whatever the case'
+        more: [{org: 'second-org', runners: [4]}, {org: 'SECOND-ORG', runners: [5]}]
+        refused: 'one of them twice'
+      - name: 'two entries for the same repository are refused'
+        more: [{org: 'second-org', scope: 'repo', repo: 'x', runners: [4]}, {org: 'second-org', scope: 'repo', repo: 'X', runners: [5]}]
+        refused: 'one of them twice'
+      - name: 'an entry equal to the main organisation is refused'
+        more: [{org: 'Your-Org', runners: [5]}]
+        refused: 'which is where runner_github_org already registers'
+      - name: 'an entry equal to the main repository is refused'
+        main_scope: 'repo'
+        main_repo: 'example'
+        more: [{org: 'your-org', scope: 'repo', repo: 'example', runners: [5]}]
+        refused: 'which is where runner_github_org already registers'
+  tasks:
+    - name: 'Start with no results'
+      ansible.builtin.set_fact:
+        test_results: []
+
+    - name: 'Check each registrations case'
+      ansible.builtin.include_tasks: 'registrations_case.yaml'
+      loop: "{{ registrations_cases }}"
+      loop_control:
+        loop_var: 'registrations_case'
+        label: "{{ registrations_case.name }}"
+
+    - name: 'Make a scratch directory'
+      ansible.builtin.tempfile:
+        state: 'directory'
+        suffix: '-runner-github-registrations'
+      register: 'test_scratch'
+
+    # The installer's file is what the v0.1.0 installer reads back: further
+    # registrations must leave it exactly as it was, key for key.
+    - name: 'Render the main answers'
+      ansible.builtin.template:
+        src: "{{ runner_github_dir }}/templates/env.j2"
+        dest: "{{ test_scratch.path }}/env"
+        mode: '0600'
+      vars:
+        runner_github_scope: 'org'
+        runner_github_org: 'your-org'
+        runner_github_repo: ''
+        runner_github_group_id: 1
+        runner_github_labels: 'self-hosted,linux,x64,internal'
+        runner_count_resolved: 3
+        runner_trust: 'internal'
+        runner_old_users: []
+        runner_heavy_runners: 1
+        runner_codeql_ram: 'auto'
+        runner_slice_ceiling: 'none'
+        runner_user_prefix: 'gha'
+        runner_base_dir: '/opt/actions-runner'
+        ansible_facts: {hostname: 'build-01'}
+
+    - name: 'Work out a further registration to render'
+      ansible.builtin.include_tasks: "{{ runner_github_dir }}/tasks/registrations.yaml"
+      vars:
+        runner_github_more_registrations: [{org: 'Second-Org', group_id: 4, runners: [6, 5], pat: 'fixture-token-placeholder'}]
+        runner_github_scope: 'org'
+        runner_github_org: 'your-org'
+        runner_github_repo: ''
+        runner_github_labels: 'self-hosted,linux,x64,internal'
+        runner_count_resolved: 6
+
+    - name: 'Render its answers'
+      ansible.builtin.template:
+        src: "{{ runner_github_dir }}/templates/registration.env.j2"
+        dest: "{{ test_scratch.path }}/{{ _runner_github_reg.name }}.env"
+        mode: '0600'
+      vars:
+        _runner_github_reg: "{{ _runner_github_registrations[0] }}"
+
+    - name: 'Read back both files'
+      ansible.builtin.slurp:
+        src: "{{ test_scratch.path }}/{{ item }}"
+      loop: ['env', 'second-org.env']
+      register: 'test_rendered'
+
+    - name: 'Remove the scratch directory'
+      ansible.builtin.file:
+        path: "{{ test_scratch.path }}"
+        state: 'absent'
+
+    - name: 'Check the rendered answers'
+      ansible.builtin.set_fact:
+        test_results: >-
+          {%- set out = [] -%}{%- for check in _checks -%}{%- set _ = out.append(('  ok  ' if check[1] is sameas true else 'FAIL  ')
+          ~ 'rendered: ' ~ check[0]) -%}{%- endfor -%}{{ test_results + out }}
+      vars:
+        _main: "{{ (test_rendered.results[0].content | b64decode).splitlines() | reject('match', '^#') | list }}"
+        _more: "{{ (test_rendered.results[1].content | b64decode).splitlines() | reject('match', '^#') | list }}"
+        _checks:
+          - - "the installer's env keeps exactly its keys, in its order"
+            - "{{ _main == ['GHA_SCOPE=\"org\"', 'GHA_ORG=\"your-org\"', 'GHA_REPO=\"\"', 'GHA_GROUP_ID=\"1\"',
+                  'GHA_LABELS=\"self-hosted,linux,x64,internal\"', 'GHA_COUNT=\"3\"', 'GHA_TRUST=\"internal\"',
+                  'GHA_OLD_USER=\"none\"', 'GHA_HEAVY_RUNNERS=\"1\"', 'GHA_CODEQL_RAM=\"auto\"',
+                  'GHA_SLICE_CEILING=\"none\"', 'WIPE_DOCKER_AFTER_JOB=\"false\"', 'SHARE_TOOLCACHE=\"true\"',
+                  'RUNNER_NAME_PREFIX=\"build-01\"', 'USER_PREFIX=\"gha\"', 'RUNNER_BASE=\"/opt/actions-runner\"'] }}"
+          - - 'a further registration holds its place, group, labels and runners, the runners in order'
+            - "{{ _more == ['GHA_SCOPE=\"org\"', 'GHA_ORG=\"Second-Org\"', 'GHA_REPO=\"\"', 'GHA_GROUP_ID=\"4\"',
+                  'GHA_LABELS=\"self-hosted,linux,x64,internal\"', 'GHA_RUNNERS=\"5 6\"'] }}"
+          - - 'a further registration holds no PAT'
+            - "{{ 'fixture-token-placeholder' not in (test_rendered.results[1].content | b64decode) }}"
+
+    - name: 'Report every case'
+      ansible.builtin.debug:
+        msg: "{{ test_results + [(test_results | select('match', '^  ok') | list | length | string) ~ ' passed, ' ~ (test_results | select('match', '^FAIL') | list | length | string) ~ ' failed'] }}"
+
+    - name: 'Fail when any case failed'
+      ansible.builtin.assert:
+        that: "test_results | select('match', '^FAIL') | list | length == 0"
+        fail_msg: "{{ test_results | select('match', '^FAIL') | list }}"
+        quiet: true

@@ -1,0 +1,40 @@
+---
+# Pure: assert only, no host access (test/ansible/policy.yaml drives it).
+# Inputs: runner_memory_limits and runner_count_resolved. The GitHub role
+# includes it before it stores a PAT, and prepare before it changes the host.
+#
+# 1024 MB is the least a runner, its rootless Docker daemon and a job's own
+# shell can work in: a lower number is a typo, or GB written for MB.
+
+- name: 'Check that the memory limits are a map'
+  ansible.builtin.assert:
+    that: "runner_memory_limits is mapping"
+    fail_msg: >-
+      runner_memory_limits must map runner numbers to MB, such as {3: 3072}; {} for none.
+    quiet: true
+
+- name: 'Check the memory limits'
+  ansible.builtin.assert:
+    that:
+      - "_unknown | length == 0"
+      - "_unusable | length == 0"
+      - "_numbers | unique | length == _numbers | length"
+    fail_msg: >-
+      runner_memory_limits maps the number of a runner of this host, from 1 to
+      {{ runner_count_resolved }} (its runner count), to a whole number of MB, 1024 or
+      more, each runner once.
+      {{ ('No such runner: ' ~ (_unknown | join(', ')) ~ '.') if _unknown | length > 0 else '' }}
+      {{ ('No such limit: ' ~ (_unusable | join(', ')) ~ '.') if _unusable | length > 0 else '' }}
+    quiet: true
+  vars:
+    # As strings: a number from -e or a quoted YAML key arrives as one, and
+    # 3 and '3' are then the same runner twice.
+    _numbers: "{{ runner_memory_limits.keys() | map('string') | list }}"
+    _unknown: >-
+      {%- set out = [] -%}{%- for n in _numbers -%}
+      {%- if n is not match('^[1-9][0-9]*$') or n | int > runner_count_resolved | int -%}{%- set _ = out.append(n) -%}{%- endif -%}
+      {%- endfor -%}{{ out }}
+    _unusable: >-
+      {%- set out = [] -%}{%- for mb in runner_memory_limits.values() | map('string') -%}
+      {%- if mb is not match('^[1-9][0-9]*$') or mb | int < 1024 -%}{%- set _ = out.append(mb) -%}{%- endif -%}
+      {%- endfor -%}{{ out }}

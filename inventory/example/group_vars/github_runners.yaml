@@ -37,3 +37,24 @@ runner_github_pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_PAT', defaul
 # checks it on each host before it swaps it in:
 #   read -rs RUNNER_GITHUB_NEW_PAT && export RUNNER_GITHUB_NEW_PAT
 runner_github_new_pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_NEW_PAT', default=undef()) }}"
+# Which registration that replacement is for: empty, the main one above; the
+# organisation (or <owner>/<repo>) of an entry below, that entry's own PAT.
+# runner_github_rotate_registration: ''
+
+# Further registrations, for a company with two organisations sharing these
+# hosts: GitHub lets an organisation-level runner serve one organisation only,
+# so each entry gives runners of every host to another one, with that
+# organisation's own admin PAT, which is never sent anywhere else. Every runner
+# no entry names registers as above. The heavy label follows the runner number:
+# giving runner 1 away gives away the host's heavy slot.
+# runner_github_more_registrations: []
+# runner_github_more_registrations:
+#   - org: 'second-org'              # required; the owner when scope is repo
+#     # scope: 'org'                 # org | repo
+#     # repo: 'your-repo'            # required only when scope is repo
+#     # group_id: 1                  # a runner group of second-org
+#     # labels: 'self-hosted,linux,x64,internal'   # runner_github_labels when left out
+#     runners: [4]                   # required: the runners of each host that register there
+#     #   read -rs RUNNER_GITHUB_SECOND_PAT && export RUNNER_GITHUB_SECOND_PAT
+#     # Left unset, each host keeps the PAT it stores for this entry.
+#     pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_SECOND_PAT', default=undef()) }}"
