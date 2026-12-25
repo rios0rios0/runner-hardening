@@ -22,12 +22,17 @@
 GH_API="https://api.github.com"
 # The ephemeral wrapper, root-owned and outside every tree a job can write.
 GH_WRAPPER="/usr/local/libexec/runner-hardening/gha-run-ephemeral"
+GH_RESET="/usr/local/sbin/gha-reset"
+GH_PLACES="/usr/local/sbin/gha-places"
 
 # gh_api sets these, and is deliberately NOT used inside a command
 # substitution: that would run it in a subshell and the globals would be lost.
 GH_CODE=""; GH_BODY=""; GH_PAT_EXPIRY=""
 GHA_PAT=""; GHA_PAT_FILE=""; GHA_WHERE=""
 GH_RUNNERS="[]"; GH_RUNNERS_PATH=""
+# The most one request may take. An API that stops answering for one
+# organisation must not hold up whatever waits for the answer.
+GH_TIMEOUT=60
 
 # ===========================================================================
 # REGISTRATIONS
@@ -65,8 +70,14 @@ gh_registrations() {
 }
 
 # gh_runners_in <file> -> the runner numbers on its GHA_RUNNERS line, read
-# without sourcing the file
-gh_runners_in() { sed -n 's/^GHA_RUNNERS="\([0-9 ]*\)"$/\1/p' "$1" 2>/dev/null; }
+# without sourcing the file. By the shell alone: the file's name holds the
+# organisation's, and a process given it would show it to every job (gh_address).
+gh_runners_in() {
+  local line
+  { while IFS= read -r line; do
+      if [[ "$line" =~ ^GHA_RUNNERS=\"([0-9\ ]*)\"$ ]]; then printf '%s\n' "${BASH_REMATCH[1]}"; fi
+    done < "$1"; } 2>/dev/null || true
+}
 
 # gh_registration_runners <name> -> the runner numbers <name> is given
 gh_registration_runners() { gh_runners_in "$(gh_registrations_dir)/${1}.env"; }
@@ -151,6 +162,32 @@ gh_load() {
 # gh_each_registration -> "" for the main registration, then each further one
 gh_each_registration() { printf '\n'; gh_registrations; }
 
+# gh_registration_key -> what names the loaded registration in a runner's
+# record: its organisation, or <owner>+<repo>, lower-cased, because GitHub's
+# names are not case-sensitive. The spelling of a further registration's file.
+gh_registration_key() {
+  local key="${GHA_ORG:-}"
+  if [[ "${GHA_SCOPE:-}" == "repo" ]]; then key+="+${GHA_REPO:-}"; fi
+  printf '%s\n' "${key,,}"
+}
+
+# gh_worked_for <n> -> the registration runner n's home, tool cache, tree and
+# Docker belong to; nothing when that is not known. Root-owned, and kept across
+# reboots: gha-jitconfig registers a runner only where this record says, and
+# gha-reset, which empties all of it, is what changes the record.
+gh_worked_for_file() { printf '%s/registered/%s\n' "$(state_dir)" "$(runner_user "$1")"; }
+gh_worked_for() { cat "$(gh_worked_for_file "$1")" 2>/dev/null || true; }
+
+# gh_forget_worked_for <n> - from now on the runner belongs to nobody, and is
+# emptied before it registers anywhere. A record that says so, and not a missing
+# one: a converge fills those in for the runners the main registration has
+# (worked_for.yaml), which is right only on a host from before the record.
+gh_forget_worked_for() {
+  local f; f=$(gh_worked_for_file "$1")
+  ensure_root_dir "${f%/*}" 0700
+  (umask 077; printf -- '-\n' > "${f}.new") && mv -f "${f}.new" "$f"
+}
+
 gh_runners_path() {
   if [[ "${GHA_SCOPE:-}" == "org" ]]; then
     printf '/orgs/%s/actions/runners\n' "${GHA_ORG:-}"
@@ -159,10 +196,29 @@ gh_runners_path() {
   fi
 }
 
-# gh_api METHOD PATH [BODY] -> GH_CODE, GH_BODY, GH_PAT_EXPIRY
+# gh_address <file> <path> - writes the address of a request where curl reads
+# it with --config. Never a curl ARGUMENT: a job reads the command line of every
+# process on the box from a container with the host's pids, whatever its unit
+# hides, and the path names an organisation that may not be the job's. 1, and
+# nothing in the file, when the path is not one of this box's requests: a
+# request without an address must be an error, not a request to somewhere else.
+gh_address() {
+  local names='[A-Za-z0-9._-]+'
+  : > "$1" || return 1
+  [[ "$2" =~ ^/(orgs/${names}|repos/${names}/${names})/actions/runners(/[a-z0-9-]+)?(\?[a-z0-9_=\&]+)?$ ]] || return 1
+  printf 'url = "%s%s"\n' "$GH_API" "$2" > "$1"
+}
+
+# gh_api METHOD PATH -> GH_CODE, GH_BODY, GH_PAT_EXPIRY
 gh_api() {
-  local m="$1" p="$2" payload="${3:-}" tmp hdr auth
-  tmp=$(mktemp); hdr=$(mktemp); auth=$(mktemp)
+  local m="$1" p="$2" tmp hdr auth address
+  GH_CODE="000"; GH_BODY=""; GH_PAT_EXPIRY=""
+  tmp=$(mktemp); hdr=$(mktemp); auth=$(mktemp); address=$(mktemp)
+  if ! gh_address "$address" "$p"; then
+    err "no address for a request to GitHub: check the scope, organisation and repository in ${RUNNER_CONFIG_DIR}"
+    rm -f "$tmp" "$hdr" "$auth" "$address"
+    return 0
+  fi
   # The PAT must never be a curl ARGUMENT. /proc/<pid>/cmdline is world
   # readable, so for the life of every request any unprivileged account on this
   # box -- the runner users included -- could read the admin token straight out
@@ -172,18 +228,19 @@ gh_api() {
   # `-K -` (config on stdin) was tried first and rejected: its unquoted value form
   # silently DROPS the header rather than failing, which sends the request
   # unauthenticated and turns a quoting mistake into a 200 nobody investigates.
+  # The address has no such risk: gh_address lets through nothing that needs a
+  # quote, and curl fails without one.
   printf 'Authorization: Bearer %s\n' "${GHA_PAT:-}" > "$auth"
-  local -a args=(-sS -o "$tmp" -D "$hdr" -w '%{http_code}' -X "$m"
+  local -a args=(--config "$address" -sS --max-time "$GH_TIMEOUT" -o "$tmp" -D "$hdr" -w '%{http_code}' -X "$m"
     -H @"$auth"
     -H "Accept: application/vnd.github+json"
     -H "X-GitHub-Api-Version: 2022-11-28")
-  if [[ -n "$payload" ]]; then args+=(-d "$payload"); fi
-  GH_CODE=$(curl "${args[@]}" "${GH_API}${p}" 2>/dev/null || echo 000)
+  GH_CODE=$(curl "${args[@]}" 2>/dev/null || echo 000)
   GH_BODY=$(cat "$tmp" 2>/dev/null || true)
   # GitHub returns the PAT's expiry on every authenticated response.
   GH_PAT_EXPIRY=$(grep -i '^github-authentication-token-expiration:' "$hdr" 2>/dev/null \
                   | cut -d: -f2- | tr -d '\r' | xargs || true)
-  rm -f "$tmp" "$hdr" "$auth"
+  rm -f "$tmp" "$hdr" "$auth" "$address"
   return 0
 }
 
@@ -248,10 +305,11 @@ gh_orphans() {
 # gh_verify_one <name> -> the checks of one registration ("" for the main
 # one); 1 when one of them failed
 gh_verify_one() {
-  local name="$1" fail=0 host cnt online offline up want n mine
+  local name="$1" fail=0 host cnt online offline up want n mine resting=0
   if [[ -n "$name" ]]; then
     gh_load "$name" || { err "no configuration for the registration ${name}"; return 1; }
-    if [[ "$(stat -c '%a %U' "$GHA_PAT_FILE" 2>/dev/null)" == "600 root" ]]; then
+    # Asked of the open file: its name holds the organisation's (gh_address).
+    if [[ "$({ stat -c '%a %U' - < "$GHA_PAT_FILE"; } 2>/dev/null)" == "600 root" ]]; then
       ok "PAT of ${GHA_WHERE} is 0600 root:root"
     elif [[ -e "$GHA_PAT_FILE" ]]; then
       err "PAT file permissions are wrong for ${GHA_WHERE}: ${GHA_PAT_FILE}"; fail=1
@@ -287,12 +345,17 @@ gh_verify_one() {
   # waiting out RestartSec between jobs is up, and calling it down is what made
   # the restart-loop test below fire on a busy box. Only the runners that
   # register here count: another registration's are not GitHub's to see here.
+  # Nor does one that rests because its place is taken: it registers nowhere,
+  # and gh_verify_places checks it.
   up=0
   for n in $mine; do
+    if runner_rests "$n"; then want=$(( want - 1 )); resting=$(( resting + 1 )); continue; fi
     runner_unit_healthy "$n" && up=$(( up + 1 )) || true
   done
 
-  if (( want == 0 && cnt == 0 )); then
+  if (( want == 0 && cnt == 0 && resting > 0 )); then
+    ok "every runner of ${host} for ${GHA_WHERE} rests: its place is taken"
+  elif (( want == 0 && cnt == 0 )); then
     ok "no runner of ${host} registers at ${GHA_WHERE}"
   elif (( cnt == 0 )); then
     warn "GitHub sees no runner from ${host} at ${GHA_WHERE} yet - give it ~30s, then re-run verify"
@@ -331,6 +394,79 @@ gh_verify_moved() {
   return 0
 }
 
+# ---- places ----------------------------------------------------------------
+
+# place_worker <p> [<not this runner>] -> a runner of place <p> that is running
+# a job, asked of systemd and the cgroups rather than of the places service
+place_worker() {
+  local p="$1" not="${2:-0}" n
+  for (( n = p; n <= RUNNER_COUNT; n += RUNNER_PLACES )); do
+    (( n != not )) || continue
+    if runner_busy "$n"; then printf '%s\n' "$n"; return 0; fi
+  done
+  return 1
+}
+
+# Seconds verify gives a runner whose place has just opened to leave its rest.
+PLACE_GRACE=10
+
+# places_outdated - does the service still run what was installed before?
+places_outdated() {
+  local lib="${BASH_SOURCE[0]%/*}" unit="${RUNNER_SBIN_PREFIX}-places.service"
+  outdated "$unit" "$GH_PLACES" "${lib}/lib.sh" "${lib}/vendor.sh" \
+    "${RUNNER_HOST_ENV:-/etc/runner-hardening/host.env}" "${RUNNER_SYSTEMD_DIR:-/etc/systemd/system}/${unit}"
+}
+
+# gh_verify_places - the service answers, and a runner rests only while its
+# place is really taken; 1 when either is not so
+gh_verify_places() {
+  local fail=0 n p by i
+  places_on || return 0
+  if places_alive; then
+    ok "${RUNNER_SBIN_PREFIX}-places answers: ${RUNNER_PLACES} job(s) at a time, whoever sent them"
+  else
+    err "${RUNNER_SBIN_PREFIX}-places does not answer: nothing keeps two jobs out of one place (systemctl status ${RUNNER_SBIN_PREFIX}-places)"
+    fail=1
+  fi
+  if places_outdated; then
+    err "${RUNNER_SBIN_PREFIX}-places runs an older version than the installed one: systemctl restart ${RUNNER_SBIN_PREFIX}-places"
+    fail=1
+  fi
+  for n in $(seq 1 "$RUNNER_COUNT"); do
+    runner_rests "$n" || continue
+    p=$(place_of "$n"); by=""
+    for (( i = 0; i <= PLACE_GRACE; i++ )); do
+      if by=$(place_worker "$p" "$n"); then break; fi
+      runner_rests "$n" || continue 2
+      sleep 1
+    done
+    if [[ -n "$by" ]]; then
+      ok "${RUNNER_UNIT}@${n}: rests while runner ${by} has a job in place ${p}"
+    else
+      err "${RUNNER_UNIT}@${n}: rests although no job is in place ${p} (see: ${0##*/} diagnose)"; fail=1
+    fi
+  done
+  return "$fail"
+}
+
+# gh_diagnose_place <n> - who has runner n's place, and since when
+gh_diagnose_place() {
+  local n="$1" p state
+  places_on || return 0
+  p=$(place_of "$n"); read_place "$p"; read_uptime || true
+  if [[ "$PL_DOOR" == "open" ]]; then
+    state="free"
+  elif [[ "$PL_HOLDER" == "$n" ]]; then
+    state="its own for $(( UPTIME - PL_SINCE ))s"
+  else
+    state="runner ${PL_HOLDER}'s for $(( UPTIME - PL_SINCE ))s"
+    if runner_busy "$n"; then state+=" - THIS RUNNER HAS A JOB THAT WAITS FOR IT"; fi
+  fi
+  if runner_rests "$n"; then state+=" - it rests, registered nowhere"; fi
+  places_alive || state+="   (${RUNNER_SBIN_PREFIX}-places DOES NOT ANSWER, so nothing here holds)"
+  printf '    place   : %s, %s\n' "$p" "$state"
+}
+
 vendor_verify() {
   local fail=0 name
   local -a names=()
@@ -340,19 +476,22 @@ vendor_verify() {
   mapfile -t names < <(gh_registrations)
   for name in "${names[@]}"; do gh_verify_one "$name" || fail=1; done
   gh_verify_moved
+  gh_verify_places || fail=1
   return "$fail"
 }
 
 vendor_diagnose() {
   local n="${1:-}" u name
   if [[ -n "$n" ]]; then
+    gh_diagnose_place "$n"
+    printf '    works for: %s\n' "$(gh_worked_for "$n" | grep '[a-z0-9]' || echo 'nobody yet: it is emptied before it registers')"
     printf '    wrapper : %s\n' "$(stat -c '%a %U:%G' "$GH_WRAPPER" 2>/dev/null || echo MISSING)"
     printf '    jit file: %s\n' "$(stat -c '%a %U:%G' "$(run_dir)/${n}.jit" 2>/dev/null || echo '(none - normal when stopped)')"
     if ! name=$(gh_registration_of "$n"); then
       printf '    registers at: NOWHERE - no file in %s names it: converge this host\n' "$(gh_registrations_dir)"
     elif gh_load "$name"; then
       printf '    registers at: %s%s\n' "$GHA_WHERE" "$([[ -n "$name" ]] && printf ' (registration %s)' "$name")"
-      printf '    its PAT : %s\n' "$(stat -c '%a %U:%G' "$GHA_PAT_FILE" 2>/dev/null || echo "MISSING: ${GHA_PAT_FILE}")"
+      printf '    its PAT : %s\n' "$({ stat -c '%a %U:%G' - < "$GHA_PAT_FILE"; } 2>/dev/null || echo "MISSING: ${GHA_PAT_FILE}")"
     else
       printf '    registers at: (no configuration%s)\n' "$([[ -n "$name" ]] && printf ' for the registration %s' "$name")"
     fi
@@ -504,12 +643,23 @@ gh_janitor_one() {
 # The janitor's GitHub half. Logs through the janitor's own `log`, which
 # reaches the journal under the janitor's name.
 vendor_janitor() {
-  local name more
+  local name more n out
   local -a names=()
   if (( $# )); then
     more=$(gh_registrations)
     log "Most common cause: the admin PAT in ${RUNNER_CONFIG_DIR}/pat${more:+ (or, for a runner of a further registration, its own in $(gh_registrations_dir))} expired or was revoked."
   fi
+  if places_on && ! places_alive; then
+    log "${RUNNER_SBIN_PREFIX}-places DOES NOT ANSWER: jobs of different organisations share a place until it does. See: systemctl status ${RUNNER_SBIN_PREFIX}-places"
+  fi
+  # What a reset put aside and could not delete. Not beside a reset that runs, or
+  # has to run once more: that one deletes it itself.
+  for n in $(seq 1 "$RUNNER_COUNT"); do
+    if [[ -x "$GH_RESET" && "$(gh_worked_for "$n")" != "-" ]]; then
+      out=$("$GH_RESET" "$n" leftovers 2>&1) || true
+      if [[ -n "$out" ]]; then log "$out"; fi
+    fi
+  done
   gh_janitor_one ""
   [[ -r "${RUNNER_CONFIG_DIR}/env" ]] || return 0
   mapfile -t names < <(gh_registrations)

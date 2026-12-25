@@ -10,6 +10,7 @@
         runner_github_repo: "{{ registrations_case.main_repo | default('') }}"
         runner_github_labels: 'self-hosted,linux,x64,internal'
         runner_count_resolved: "{{ registrations_case.count | default(6) }}"
+        runner_places_resolved: "{{ registrations_case.places | default(0) }}"
         runner_github_pat: "{{ registrations_case.main_pat | default('') }}"
         _runner_github_stored_main: "{{ registrations_case.stored_main | default('') }}"
         _runner_github_stored_more: "{{ registrations_case.stored_more | default(false) }}"

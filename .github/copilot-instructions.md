@@ -228,11 +228,13 @@ run lacks is substituted: the root-only steps (`as_runner`, `runner_uid`,
 BDD (`# given / # when / # then`), each an `it_*` function defined and invoked
 on the next line; the final tally picks up new ones automatically.
 
-`.github/workflows/converge.yaml` converges both playbooks twice on a disposable
-`ubuntu-24.04` VM and fails unless the second run reports `changed=0`, then
+`.github/workflows/converge.yaml` converges both playbooks twice on disposable
+`ubuntu-24.04` and `ubuntu-26.04` VMs and fails unless the second run reports `changed=0`, then
 checks the resolver drop-in against `resolvectl status` and runs
-`systemd-analyze verify` on the installed units. It never starts a runner or
-registers one. **Anything beyond that is untestable here** — a registration, a
+`systemd-analyze verify` on the installed units. Only `test/converge/places.sh`
+starts runners there, against doubles of GitHub and of the runner; none ever
+registers. `test/converge/reset.sh` empties a runner that another one attacks, in
+plain containers. **Anything beyond that is untestable here** — a registration, a
 job, a reboot have to be run on a disposable Ubuntu VM. Say so rather than
 claiming a change is verified when only `make test` has run.
 

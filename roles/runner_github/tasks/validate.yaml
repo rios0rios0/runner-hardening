@@ -145,6 +145,17 @@
     path: "{{ _runner_github_registrations_dir }}"
   register: '_runner_github_stored_more_dir'
 
+- name: 'Read which runners the main registration kept until now'
+  ansible.builtin.slurp:
+    src: "{{ _runner_github_registrations_dir }}/main"
+  register: '_runner_github_stored_kept'
+  failed_when: false
+  check_mode: false
+
+- name: 'Look for the runners this host already has'
+  ansible.builtin.getent:
+    database: 'passwd'
+
 - name: 'Note the stored trust level and main registration'
   ansible.builtin.set_fact:
     _runner_github_stored_trust: "{{ _stored.GHA_TRUST | default('') }}"
@@ -152,7 +163,18 @@
       {{ ((_stored.GHA_ORG | default(''))
           ~ (('+' ~ _stored.GHA_REPO | default('')) if _stored.GHA_SCOPE | default('') == 'repo' else '')) | lower }}
     _runner_github_stored_more: "{{ _runner_github_stored_more_dir.stat.exists }}"
+    # For worked_for.yaml: the runners the main registration has had, which are
+    # all of them on a host without further ones, and every runner there is.
+    _runner_github_stored_main_runners: >-
+      {{ (_kept | regex_findall('[0-9]+') | map('int') | list) if _runner_github_stored_more_dir.stat.exists
+         else range(1, (_stored.GHA_COUNT | default(0) | int) + 1) | list }}
+    _runner_github_seen_runners: >-
+      {{ ansible_facts['getent_passwd'] | select('match', '^' ~ runner_user_prefix ~ '[0-9]+$')
+         | map('regex_replace', '^' ~ runner_user_prefix, '') | map('int') | list }}
   vars:
+    _kept: >-
+      {{ (_runner_github_stored_kept.content | default('') | b64decode)
+         | regex_findall('^GHA_RUNNERS="([0-9 ]*)"$', multiline=True) | join(' ') }}
     _stored: >-
       {{ dict((_runner_github_stored_env.content | default('') | b64decode)
               | regex_findall('^([A-Z_]+)="([^"]*)"$', multiline=True)) }}

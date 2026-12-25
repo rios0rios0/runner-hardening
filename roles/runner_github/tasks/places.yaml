@@ -1,0 +1,106 @@
+---
+# The places of a host whose organisations share it (runner_places): the
+# service that decides whose job works in each place, and the environment file
+# that names the hook a job waits in. The script and the hook themselves are in
+# helpers.yaml. Before finish, so the service answers when the units start on
+# their new drop-ins, which mount that file.
+#
+# On a host without places it only stops a service that an earlier converge
+# left. places_remove.yaml takes the files away once no drop-in names them.
+
+- name: 'Install the places'
+  when: "runner_places_resolved | int > 0"
+  block:
+    - name: 'Look up the runner users for their environment'
+      ansible.builtin.getent:
+        database: 'passwd'
+
+    # What trees.yaml writes to a tree's own .env, and the hook. That file is
+    # the runner user's, so a job could take the hook out of it; this one is
+    # root's, and the drop-in mounts it read-only over the other.
+    - name: 'Write the environment of each runner, with the hook'
+      ansible.builtin.copy:
+        content: |
+          DOCKER_HOST=unix:///run/user/{{ _runner_github_uid }}/docker.sock
+          XDG_RUNTIME_DIR=/run/user/{{ _runner_github_uid }}
+          DOCKER_BUILDKIT=1
+          ACTIONS_RUNNER_HOOK_JOB_STARTED={{ _runner_github_hook }}
+        dest: "/etc/runner-hardening/{{ runner_user_prefix }}{{ item }}.env"
+        owner: 'root'
+        group: "{{ runner_user_prefix }}{{ item }}"
+        mode: '0640'
+      vars:
+        _runner_github_uid: "{{ ansible_facts['getent_passwd'][runner_user_prefix ~ item][1] }}"
+      loop: "{{ runner_instances }}"
+      notify: 'Restart idle runners'
+
+    # Absent before the first converge, which in check mode is never written.
+    - name: 'Look for the places service'
+      ansible.builtin.stat:
+        path: "{{ _runner_github_places_unit }}"
+      register: '_runner_github_places_unit_file'
+
+    - name: 'Write the places service'
+      ansible.builtin.template:
+        src: 'gha-places.service.j2'
+        dest: "{{ _runner_github_places_unit }}"
+        owner: 'root'
+        group: 'root'
+        mode: '0644'
+      register: '_runner_github_places_unit_written'
+      notify: 'Restart the places service'
+
+    # What the service reads once, when it starts. The runners read it at each
+    # start: until the service answers they register as on any host.
+    - name: 'Write the number of the places'
+      ansible.builtin.include_role:
+        name: 'rios0rios0.runner_hardening.runner_host'
+        tasks_from: 'write_host_env'
+
+    # Not only what this converge changed: one before it may have stopped between
+    # a new script and the restart. Not in a dry run, where the script on the host
+    # may be one that does not know the question.
+    - name: 'Ask whether the places service runs what is installed'
+      ansible.builtin.command:
+        argv: ['/usr/local/sbin/gha-places', 'outdated']
+      register: '_runner_github_places_outdated'
+      changed_when: false
+      failed_when: "_runner_github_places_outdated.rc not in [0, 1]"
+      when: "not ansible_check_mode"
+
+    # Also with runner_start_units: false. It starts no runner, and a host
+    # whose runners are started by hand needs it as much as any other. Restarted
+    # here and not by the handler, which a later failure would skip for good: a
+    # service that counts other places than the runners takes them for each other.
+    - name: 'Run the places service'
+      ansible.builtin.systemd_service:
+        name: 'gha-places.service'
+        enabled: true
+        state: >-
+          {{ 'restarted' if _runner_host_env_written is changed or _runner_github_places_script is changed
+             or _runner_github_places_unit_written is changed
+             or (_runner_github_places_outdated.rc | default(1)) == 0 else 'started' }}
+        daemon_reload: "{{ _runner_github_places_unit_written is changed or (_runner_github_places_outdated.rc | default(1)) == 0 }}"
+      when: "not ansible_check_mode or _runner_github_places_unit_file.stat.exists"
+
+- name: 'Stop the places service of a host that has no places any more'
+  when: "runner_places_resolved | int == 0"
+  block:
+    - name: 'Look for a places service from before'
+      ansible.builtin.stat:
+        path: "{{ _runner_github_places_unit }}"
+      register: '_runner_github_places_before'
+
+    # Runners that rest and jobs that wait go on by themselves as soon as
+    # nothing answers for the places.
+    - name: 'Stop the places service'
+      ansible.builtin.systemd_service:
+        name: 'gha-places.service'
+        enabled: false
+        state: 'stopped'
+      when: "_runner_github_places_before.stat.exists"
+
+    - name: 'Let nobody take the places service for alive'
+      ansible.builtin.file:
+        path: "/run/{{ runner_unit }}/places.alive"
+        state: 'absent'

@@ -145,7 +145,7 @@ _runner_host_flavors:
 
 # The vendor helpers uninstall removes, beside the neutral ones.
 _runner_host_vendor_sbin:
-  github: ['jitconfig', 'jitreap']
+  github: ['jitconfig', 'jitreap', 'reset', 'places']
   azure_devops: ['cycle', 'register']
 
 # Waits until no process matching a pattern lives in any of the given units'
@@ -182,25 +182,3 @@ _runner_host_legacy_drain_script: |
     systemctl stop "$unit" 2>/dev/null && echo "stopped ${unit}"
   done
   exit 0
-
-# Copies one seed source into a runner home that does not have it yet. Read
-# as root, written as the runner user: the home is job-writable, so a job can
-# plant a symlink on the way to the destination, and as the runner user the
-# most that link can make the copy reach is what the job could write itself.
-# Arguments: <source> <destination> <user> <home>
-_runner_host_seed_script: |
-  set -euo pipefail
-  src="$1" dest="$2" user="$3" home="$4"
-  as_user() {
-    setpriv --reuid="$user" --regid="$user" --init-groups -- \
-      env -i HOME="$home" PATH=/usr/bin:/bin LC_ALL=C "$@"
-  }
-  as_user mkdir -p -- "$(dirname -- "$dest")"
-  if [[ -d "$src" ]]; then
-    as_user mkdir -- "$dest"
-    tar -C "$src" -cf - . | as_user tar -C "$dest" --no-same-owner -xpf -
-  else
-    mode=$(stat -c %a -- "$src")
-    # shellcheck disable=SC2016 # the inner sh expands its own arguments
-    as_user sh -c 'umask 077; cat > "$1" && chmod "$2" "$1"' seed "$dest" "$mode" < "$src"
-  fi

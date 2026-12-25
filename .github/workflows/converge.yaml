@@ -8,7 +8,8 @@
 # exactly as they would on a runner host -- dismantle the rootful Docker the
 # image ships, delete leftover build state, create the runner users -- and the
 # VM is thrown away when the job ends. The units are installed and enabled but
-# never started, because no credential here is real.
+# never started, because no credential here is real - but for one step, which
+# starts them against a double of GitHub and of the runner (test/converge).
 name: 'converge'
 
 on:  # yamllint disable-line rule:truthy
@@ -23,10 +24,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  converge:
-    name: "converge (${{ matrix.flavor }})"
+  # What keeps two organisations apart on one runner, attacked by the runner
+  # beside it, with real users and ids. No systemd in there, so not on the VM.
+  reset:
+    name: "reset (${{ matrix.image }})"
     runs-on: 'ubuntu-24.04'
-    timeout-minutes: 45
+    timeout-minutes: 20
+    permissions:
+      contents: 'read'
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'ubuntu:26.04']
+    steps:
+      - name: 'Checkout code'
+        uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 'Empty a runner that another one attacks'
+        shell: 'bash'
+        env:
+          IMAGE: "${{ matrix.image }}"
+        run: 'docker run --rm -v "$PWD:/src:ro" -e RESET_DISPOSABLE=true "$IMAGE" bash /src/test/converge/reset.sh'
+
+  converge:
+    name: "converge (${{ matrix.flavor }}, ${{ matrix.os }})"
+    runs-on: "${{ matrix.os }}"
+    timeout-minutes: 60
     # Declared per JOB rather than at workflow level, as `checks.yaml` does and
     # for its reason: a workflow-level grant hands the token to every job in the
     # file, including any future one that only needs to read.
@@ -35,8 +60,13 @@ jobs:
     strategy:
       # The flavours share the host role and nothing else, so one failing says
       # nothing about the other: let both finish and report.
+      # Nor does one image about the other: 26.04 has another systemd, and
+      # uutils in place of most of GNU's coreutils.
       fail-fast: false
       matrix:
+        os: ['ubuntu-24.04', 'ubuntu-26.04']
+        flavor: ['github', 'azure_devops']
+        # What goes with each flavour, on both images.
         include:
           - flavor: 'github'
             playbook: 'playbooks/github.yaml'
@@ -49,8 +79,9 @@ jobs:
             unit: 'azp-agent'
             prefix: 'azp'
     env:
-      # The newest release whose controller still runs on this image's Python
-      # 3.12; 2.22 needs 3.13. The collection itself requires 2.16 or later.
+      # The newest line whose controller still runs on the Python 3.12 of 24.04,
+      # and it runs on the 3.14 of 26.04 too; 2.22 needs 3.13. The collection
+      # itself requires 2.16 or later.
       ANSIBLE_CORE_VERSION: '2.21.6'
       # The idempotency check below reads the recap line, which must not carry
       # colour codes.
@@ -77,6 +108,15 @@ jobs:
             echo "::error::this VM runs a unit the roles would treat as a legacy runner and stop"
             exit 1
           fi
+
+      # Hosted images leave /opt open to every user. No server's is, and on a host
+      # of several organisations the roles and gha-reset refuse one that is.
+      - name: 'Give the VM the /opt of a server'
+        shell: 'bash'
+        run: |
+          stat -c '%n %U %a' / /home /opt
+          sudo chown root:root /opt
+          sudo chmod 0755 /opt
 
       - name: 'Install ansible-core'
         shell: 'bash'
@@ -312,6 +352,67 @@ jobs:
             exit 1
           fi
 
+      # runner_places: the second organisation is back, both in the one place of
+      # this host. One converge sets it up, and the next must change nothing.
+      - name: 'Converge to one place for two organisations'
+        if: "${{ matrix.flavor == 'github' }}"
+        shell: 'bash'
+        env:
+          PLAYBOOK: "${{ matrix.playbook }}"
+          RUNNER_GITHUB_PAT: 'fixture-token-placeholder'
+          RUNNER_GITHUB_SECOND_PAT: 'fixture-token-placeholder-second'
+        run: |
+          vars="$RUNNER_TEMP/inventory/group_vars"
+          sed -i -e 's/^runner_count: 2$/runner_places: 1/' \
+                 -e 's/^runner_memory_limits: .*/runner_memory_limits: {1: 3072}/' "$vars/runner_hosts.yaml"
+          cat >> "$vars/github_runners.yaml" <<'EOF'
+          runner_github_more_registrations:
+            - org: 'second-org'
+              pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_SECOND_PAT', default=undef()) }}"
+          EOF
+          for i in 4 5; do
+            ansible-playbook -c local -i "$RUNNER_TEMP/inventory/hosts.yaml" "$PLAYBOOK" 2>&1 \
+              | tee "$RUNNER_TEMP/logs/converge-${i}.log"
+          done
+          recap=$(grep -E '^localhost +: ' "$RUNNER_TEMP/logs/converge-5.log" | tail -n 1 || true)
+          if ! grep -qE ' changed=0 +unreachable=0 +failed=0 ' <<<"$recap"; then
+            echo "::error::the second converge with places was not a no-op: ${recap:-no recap line}"
+            exit 1
+          fi
+          sudo systemd-analyze verify --man=no --recursive-errors=no \
+            /etc/systemd/system/gha-places.service gha-runner@1.service gha-runner@2.service
+          systemctl is-active gha-places.service
+          for n in 1 2; do
+            grep -qxF 'MemoryMax=3072M' "/etc/systemd/system/gha-runner@${n}.service.d/10-instance.conf" \
+              || { echo "::error::runner ${n} does not have the limit of its place"; exit 1; }
+          done
+
+      # The only step that starts the runners: GitHub and run.sh are doubles.
+      - name: 'Let two organisations take turns in the place'
+        if: "${{ matrix.flavor == 'github' }}"
+        shell: 'bash'
+        run: 'sudo env GITHUB_ACTIONS=true bash test/converge/places.sh 2>&1 | tee "$RUNNER_TEMP/logs/places.log"'
+
+      - name: 'Converge back to no places'
+        if: "${{ matrix.flavor == 'github' }}"
+        shell: 'bash'
+        env:
+          PLAYBOOK: "${{ matrix.playbook }}"
+          RUNNER_GITHUB_PAT: 'fixture-token-placeholder'
+        run: |
+          vars="$RUNNER_TEMP/inventory/group_vars"
+          sed -i 's/^runner_places: 1$/runner_count: 2/' "$vars/runner_hosts.yaml"
+          sed -i '/^runner_github_more_registrations:/,$d' "$vars/github_runners.yaml"
+          ansible-playbook -c local -i "$RUNNER_TEMP/inventory/hosts.yaml" "$PLAYBOOK" 2>&1 \
+            | tee "$RUNNER_TEMP/logs/converge-6.log"
+          left=$(sudo find /etc/systemd/system/gha-places.service /usr/local/sbin/gha-places /run/gha-runner/places.alive \
+                   /etc/runner-hardening -name 'gha*' -o -name 'places*' 2>/dev/null || true)
+          if [[ -n "$left" ]] || systemctl is-active --quiet gha-places.service \
+              || grep -rq BindReadOnlyPaths /etc/systemd/system/gha-runner@*.service.d; then
+            echo "::error::a host without places still has: ${left:-the service or the mount}"
+            exit 1
+          fi
+
       - name: 'Collect the logs'
         if: "${{ failure() }}"
         shell: 'bash'
@@ -335,6 +436,6 @@ jobs:
         if: "${{ failure() }}"
         uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' # v7.0.2
         with:
-          name: "converge-${{ matrix.flavor }}-logs"
+          name: "converge-${{ matrix.flavor }}-${{ matrix.os }}-logs"
           path: "${{ runner.temp }}/logs"
           if-no-files-found: 'ignore'

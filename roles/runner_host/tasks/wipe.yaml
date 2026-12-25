@@ -128,8 +128,10 @@
       loop: >-
         {{ _runner_host_old_work.files | map(attribute='path')
            | reject('match', '^(' ~ (_spared | map('regex_escape') | join('|')) ~ ')(/|$)')
-           | reject('match', '^/home/' ~ (runner_user_prefix | regex_escape) ~ '[0-9]+(/|$)')
-           | reject('match', '^' ~ (_runner_host_toolcache_prefix | regex_escape) ~ (runner_user_prefix | regex_escape) ~ '[0-9]+(/|$)')
+           | reject('match', '^/home/[.]?' ~ (runner_user_prefix | regex_escape) ~ '[0-9]+([.]emptied)?(/|$)')
+           | reject('match', '^' ~ (_runner_host_toolcache_prefix | dirname | regex_escape) ~ '/[.]?'
+                     ~ (_runner_host_toolcache_prefix | basename | regex_escape)
+                     ~ (runner_user_prefix | regex_escape) ~ '[0-9]+([.]emptied)?(/|$)')
            | sort | list }}
       loop_control:
         loop_var: '_runner_host_old_work_dir'

@@ -13,10 +13,20 @@
 #}
 {% set user = runner_user_prefix ~ _runner_host_n %}
 {% set toolcache = _runner_host_toolcache_prefix ~ user %}
+{% set places = runner_places_resolved | default(0) | int %}
+{% set place = ((_runner_host_n | int) - 1) % places + 1 if places > 0 else _runner_host_n | int %}
 # {{ _runner_host_managed }}
+[Unit]
+# systemd cannot start the unit without this directory, and a runner that is
+# emptied loses it for a while. Should that be cut short, the next start brings it
+# back, and then the runner is emptied again.
+Wants=user-runtime-dir@{{ _runner_host_uid }}.service
+After=user-runtime-dir@{{ _runner_host_uid }}.service
+
 [Service]
 Slice=user-{{ _runner_host_uid }}.slice
-ReadWritePaths={{ runner_base_dir }}/{{ _runner_host_n }} /home/{{ user }} {{ toolcache }} /run/user/{{ _runner_host_uid }}
+# With "-", because a reset that was cut short may have left no home or tool cache.
+ReadWritePaths={{ runner_base_dir }}/{{ _runner_host_n }} -/home/{{ user }} -{{ toolcache }} /run/user/{{ _runner_host_uid }}
 Environment=DOCKER_HOST=unix:///run/user/{{ _runner_host_uid }}/docker.sock
 Environment=XDG_RUNTIME_DIR=/run/user/{{ _runner_host_uid }}
 # Non-container job steps run as children of this unit. Weight, not quota: no
@@ -42,9 +52,14 @@ Environment=AGENT_TOOLSDIRECTORY={{ toolcache }}
 Environment={{ name }}={{ value | string | replace('%', '%%') }}
 {% endfor %}
 {% endif %}
-{% if (_runner_host_n | int) <= (_runner_host_rp_heavy | int) and runner_heavy_env | length > 0 %}
+{% if place <= (_runner_host_rp_heavy | int) and runner_heavy_env | length > 0 %}
 # Runners 1..{{ _runner_host_rp_heavy }} also take heavy jobs, and this is one of them.
 {% for name, value in runner_heavy_env | dictsort %}
 Environment={{ name }}={{ value | string | replace('%', '%%') }}
 {% endfor %}
+{% endif %}
+{% if places > 0 %}
+# runner_places: the runner reads its .env, which names the hook a job waits in
+# while its place is taken, from a root-owned file that no job can change.
+BindReadOnlyPaths={{ _runner_host_etc_dir }}/{{ user }}.env:{{ runner_base_dir }}/{{ _runner_host_n }}/.env
 {% endif %}

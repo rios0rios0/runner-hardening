@@ -4,17 +4,9 @@
 # section 6). Writes the unit and the memory policy, brings every instance up,
 # installs the housekeeping timers and verifies the host.
 
-# The guard runs before every job, so an idle runner is restarted to run the
-# new one before its next job rather than after it.
-- name: 'Install the disk guard'
-  ansible.builtin.copy:
-    src: 'runner-diskguard.sh'
-    dest: "/usr/local/sbin/{{ runner_sbin_prefix }}-diskguard"
-    owner: 'root'
-    group: 'root'
-    mode: '0700'
-    validate: '/bin/bash -n %s'
-  notify: 'Restart idle runners'
+# The number of runners and of places, which prepare left as they were.
+- name: 'Write the host configuration in full'
+  ansible.builtin.import_tasks: 'write_host_env.yaml'
 
 - name: 'Install the janitor'
   ansible.builtin.copy:

@@ -1,0 +1,43 @@
+---
+# Proves parents.yaml: a host of several organisations is refused while others
+# than root can change a directory above the runners. Runs as non-root, offline,
+# and only reads:
+#
+#   ansible-playbook test/ansible/parents.yaml
+- name: 'Refuse a host where others than root can exchange a runner'
+  hosts: 'localhost'
+  connection: 'local'
+  gather_facts: false
+  vars:
+    ansible_connection: 'local'
+    ansible_become: false
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    parents_tasks: "{{ playbook_dir }}/../../roles/runner_github/tasks/parents.yaml"
+  tasks:
+    # given directories that are root's alone, and one that is not there
+    # when they are checked, then the converge goes on
+    - name: 'Accept what is only root to change'
+      ansible.builtin.include_tasks: "{{ parents_tasks }}"
+      vars:
+        _runner_github_parents: ['/', '/usr', '/no-such-directory']
+
+    # given one where everybody may write
+    - name: 'Refuse what others can change'
+      block:
+        # when it is checked
+        - name: 'Check a directory that is open to everybody'
+          ansible.builtin.include_tasks: "{{ parents_tasks }}"
+          vars:
+            _runner_github_parents: ['/', '/tmp']
+      rescue:
+        - name: 'Keep the refusal'
+          ansible.builtin.set_fact:
+            parents_refusal: "{{ ansible_failed_result.results | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='msg') | join(' ') }}"
+
+    # then the converge stops, and says which one and what to do
+    - name: 'Check that it was refused, with the way out'
+      ansible.builtin.assert:
+        that:
+          - "parents_refusal | default('') is search('^/tmp can be changed by others than root .root, mode 1777.')"
+          - "parents_refusal is search('chmod go-w /tmp')"
+        quiet: true

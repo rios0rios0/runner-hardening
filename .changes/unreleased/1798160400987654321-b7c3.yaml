@@ -1,0 +1,3 @@
+kind: 'Security'
+body: 'fixed a converge that installs a runner or agent tree giving the directory to its user before all in it had changed its owner: a process that user still had could put a link in the way and be handed a file of root''s, so the directory now stays closed until root is done in it'
+time: '2026-12-25T01:00:00.987654321Z'

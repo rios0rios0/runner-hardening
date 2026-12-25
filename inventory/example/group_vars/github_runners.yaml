@@ -54,7 +54,8 @@ runner_github_new_pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_NEW_PAT'
 #     # repo: 'your-repo'            # required only when scope is repo
 #     # group_id: 1                  # a runner group of second-org
 #     # labels: 'self-hosted,linux,x64,internal'   # runner_github_labels when left out
-#     runners: [4]                   # required: the runners of each host that register there
+#     runners: [4]                   # required: the runners of each host that register there;
+#                                    # left out with runner_places, where it has one in each place
 #     #   read -rs RUNNER_GITHUB_SECOND_PAT && export RUNNER_GITHUB_SECOND_PAT
 #     # Left unset, each host keeps the PAT it stores for this entry.
 #     pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_SECOND_PAT', default=undef()) }}"

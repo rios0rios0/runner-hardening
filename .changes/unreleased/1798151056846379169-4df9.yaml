@@ -1,0 +1,3 @@
+kind: 'Added'
+body: 'added `runner_places`, the number of jobs a host runs at a time whichever organisation sent them: each registration has one runner in each place, the `gha-places` service takes the others of a place out of their queues while one works, a job that was handed over meanwhile waits in a job-started hook, and `runner_place_turn` makes the organisations take turns; `runner_heavy_runners` and `runner_memory_limits` then name places'
+time: '2026-12-24T22:24:16.846256642Z'

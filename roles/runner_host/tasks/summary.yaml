@@ -17,24 +17,29 @@
     msg: "{{ _lines }}"
   vars:
     _noun: "{{ _runner_host_flavor_noun[runner_flavor] }}"
+    _places: "{{ runner_places_resolved | default(0) }}"
     # Named in runner_old_users, present, and skipped by the de-privileging.
     _protected_old: >-
       {{ runner_old_users | reject('equalto', 'none') | select('in', _runner_host_protected_users | default([]))
          | reject('in', _runner_host_deprivileged_users | default([])) | list }}
     _units: >-
       {% set out = [] %}{% for r in _runner_host_summary_units.results %}{%
-      set n = r._runner_host_n %}{% set s = r.status | default({}) %}{%
+      set n = r._runner_host_n %}{%
+      set p = ((n - 1) % (_places | int) + 1) if _places | int > 0 else n %}{% set s = r.status | default({}) %}{%
       set _ = out.append('  ' ~ runner_unit ~ '@' ~ n ~ ' (' ~ runner_user_prefix ~ n ~ '): '
         ~ s.ActiveState | default('?') ~ '/' ~ s.SubState | default('?')
         ~ ', ' ~ s.UnitFileState | default('?')
         ~ ', >= ' ~ runner_rp_fairs[n - 1] ~ ' MB guaranteed, up to ' ~ runner_rp_ceilings[n - 1] ~ ' MB'
-        ~ ((' (runner_memory_limits: ' ~ _runner_host_rp_limits[n | string] ~ ' MB'
+        ~ ((', place ' ~ p) if _places | int > 0 else '')
+        ~ ((' (runner_memory_limits: ' ~ _runner_host_rp_limits[p | string] ~ ' MB'
             ~ ((', CODEQL_RAM=' ~ runner_rp_codeqls[n - 1] ~ ' MB') if runner_rp_codeqls[n - 1] | string | length > 0 else '')
-            ~ ')') if n | string in _runner_host_rp_limits else '')
-        ~ (', heavy' if n <= (_runner_host_rp_heavy | int) else '')) %}{% endfor %}{{ out }}
+            ~ ')') if p | string in _runner_host_rp_limits else '')
+        ~ (', heavy' if p <= (_runner_host_rp_heavy | int) else '')) %}{% endfor %}{{ out }}
     _lines: >-
       {{ [runner_count_resolved ~ ' ephemeral ' ~ _noun ~ '(s) on ' ~ ansible_facts['hostname'] | default(inventory_hostname)
           ~ ', trust ' ~ runner_trust]
+         + ([_places ~ ' place(s): never more than ' ~ _places ~ ' job(s) at a time, whichever organisation sent them']
+            if _places | int > 0 else [])
          + _units
          + ['memory: all ' ~ runner_count_resolved ~ ', their containers included, together capped at '
             ~ runner_rp_aggregate ~ ' MB by user.slice; the OS keeps ' ~ runner_rp_sysmin ~ ' MB; '

@@ -1,0 +1,3 @@
+kind: 'Security'
+body: 'fixed organisation names in the arguments of `curl` and `logger`, which every job on the host can read, and file names with a line break that the disk guard never evicted and that `gha-admin diagnose` and `audit` took for two'
+time: '2026-12-24T22:24:17.012345678Z'

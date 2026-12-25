@@ -1,0 +1,26 @@
+# Managed by the rios0rios0.runner_hardening runner_github role. Change the inventory, not this file.
+[Unit]
+Description=Whose job works in each place of this host
+# At boot, before the runners could take jobs beside each other.
+Before={% for n in runner_instances %}{{ runner_unit }}@{{ n }}.service{{ '' if loop.last else ' ' }}{% endfor %}
+
+# It must come back however often it fails: without it, jobs of different
+# organisations share a place.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/gha-places
+Restart=always
+RestartSec=2
+# What it knows is in /run and in the cgroups, so it may be killed at any
+# moment, but it should be the last thing a host out of memory picks.
+OOMScoreAdjust=-900
+# It reads the PATs and talks to systemd, and needs nothing of a home.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

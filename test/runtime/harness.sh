@@ -103,6 +103,8 @@ put() {
 new_box() {
   local flavor="github" kv vendor unit
   if [[ "${1:-}" == "github" || "${1:-}" == "azure_devops" ]]; then flavor="$1"; shift; fi
+  # The last box's stand-ins go with it, and the shell remembers where it found them.
+  export PATH="$ORIG_PATH"; hash -r
   chmod -R u+w "$BOX" 2>/dev/null; rm -rf "$BOX"
   mkdir -p "$BOX"/{lib,bin,home,systemd,etc,opt,cgroup,var/lib/runner-hardening,state/props,state/jobs}
   : > "$BOX/state/calls.log"
@@ -163,6 +165,22 @@ EOF
   export PATH="$BOX/bin:$ORIG_PATH"
 }
 
+# record_arguments - from here on, state/args.log has the command line of every
+# process that a script starts by one of these names, as /proc would show it
+record_arguments() {
+  local c real
+  mkdir -p "$BOX/argv"
+  for c in cat chgrp chmod chown cp curl cut date dirname docker find grep head hostname id install jq \
+           logger ls mkdir mktemp mv pgrep pkill rm runuser sed seq setpriv sh sleep sort stat sync \
+           systemctl tail tar tee timeout touch tr wc xargs; do
+    real=$(type -P "$c") || continue
+    printf '#!/bin/bash\nprintf "%%s\\n" "%s $*" >> %q\nexec %q "$@"\n' \
+      "$c" "$BOX/state/args.log" "$real" > "$BOX/argv/$c"
+  done
+  chmod 0755 "$BOX"/argv/*
+  export PATH="$BOX/argv:$PATH"
+}
+
 # unit_state <unit> <ActiveState> <SubState> [<Result> [<ExecMainStatus>]] -
 # what the stand-in systemctl reports for <unit>, which it then also lists. A
 # unit that is up gets its cgroup, empty but for what set_busy puts in it; one
@@ -197,6 +215,9 @@ spawn_named() {
   bash -c 'exec -a "$1" sleep 60' _ "$1" >/dev/null 2>&1 &
   SPAWNED=$!
   printf '%s\n' "$SPAWNED" >> "${WORK}/pids"
+  # Until /proc names it: on a busy machine a test would look too early.
+  local i=0
+  until [[ "$(tr '\0' ' ' < "/proc/${SPAWNED}/cmdline")" == "$1 60 " ]] || (( ++i > 500 )); do sleep 0.01; done 2>/dev/null
 }
 
 # in_cgroup <unit> <argv0> - a process named <argv0> in <unit>'s cgroup
@@ -204,6 +225,13 @@ in_cgroup() {
   local dir; dir=$(unit_cgroup "$1")
   spawn_named "$2"
   printf '%s\n' "$SPAWNED" >> "${dir}/cgroup.procs"
+}
+
+# systemd_now - this moment as `systemctl show --timestamp=us+utc` writes it. Not
+# with date's %6N: the one of Ubuntu 26.04 leaves out the zeros in front.
+systemd_now() {
+  local t=$EPOCHREALTIME
+  TZ=UTC printf "%(%a %F %T)T.${t#*[.,]} UTC\\n" "${t%[.,]*}"
 }
 
 # set_busy <user>... - each runner's unit has a job's worker in its cgroup
@@ -254,7 +282,8 @@ tag=""
 while (( $# )); do
   case "$1" in -t) tag="$2"; shift 2 ;; --) shift; break ;; *) break ;; esac
 done
-printf '%s: %s\n' "$tag" "$*" >> "${STANDIN_STATE:?}/journal.log"
+if (( $# )); then text="$*"; else text="$(cat)"; fi
+printf '%s: %s\n' "$tag" "$text" >> "${STANDIN_STATE:?}/journal.log"
 EOF
   cat > "$BOX/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -269,8 +298,24 @@ EOF
   cat > "$BOX/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 # stand-in curl: a test never reaches the network, and every attempt is recorded
-printf 'curl %s\n' "$*" >> "${STANDIN_STATE:?}/curl.log"
+. "${STANDIN_STATE:?}/curl-request"
 exit 7
+EOF
+  # What every stand-in curl records of a request: a line with its arguments,
+  # then the address and the body, wherever curl was told to read them. A
+  # request without an address fails as curl does.
+  cat > "$BOX/state/curl-request" <<'EOF'
+PATH="${PATH#"${STANDIN_STATE%/state}/argv:"}"   # its own calls are no script's: record_arguments
+address=""; body=""; prev=""
+for a in "$@"; do
+  case "${prev} ${a}" in
+    "--config "*) address=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$a") ;;
+    "-d @-") body=$(cat) ;;
+  esac
+  prev="$a"
+done
+printf 'curl %s %s %s\n' "$*" "$address" "$body" >> "${STANDIN_STATE}/curl.log"
+[[ -n "$address" ]] || exit 2
 EOF
   chmod 0755 "$BOX"/bin/*
 }

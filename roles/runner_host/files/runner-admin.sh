@@ -26,7 +26,8 @@ usage: ${me} [--yes] <mode> [arguments]
   reap            delete registrations this host leaked, where the flavour leaks any
   drain [n...]    let each runner finish the job it is on, then keep it down
   undrain [n...]  put drained runners back the way they were
-  restart-idle    reload systemd, then restart every runner not running a job
+  restart-idle    reload systemd, then restart every runner not running a job;
+                  with --outdated only those that started before what is installed
   busy <n>        exit 0 when runner n is running a job, 1 when it is idle
   instances       the instance numbers this box has, one per line
 
@@ -325,13 +326,15 @@ mode_diagnose() {
 # diag_tail <n> - the tail of runner <n>'s newest diag log. The newest regular
 # file, never a link: a job can plant one with a future mtime, pointing at the
 # admin PAT, and diagnose would have printed it as root. Read through
-# read_untrusted (lib.sh), as the runner's user.
+# read_untrusted (lib.sh), as the runner's user. The names are a job's too, so
+# they are never split at a line break.
 diag_tail() {
-  local diag
-  diag=$(find "$(runner_dir "$1")/_diag" -maxdepth 1 -type f -name '*.log' -printf '%T@ %p\n' 2>/dev/null \
-         | sort -rn | head -1 | cut -d' ' -f2-)
+  local f diag=""
+  while IFS= read -r -d '' f; do
+    if [[ -z "$diag" || "$f" -nt "$diag" ]]; then diag="$f"; fi
+  done < <(find "$(runner_dir "$1")/_diag" -maxdepth 1 -type f -name '*.log' -print0 2>/dev/null)
   if [[ -n "$diag" ]]; then
-    echo "    ${C_DIM}tail of $(basename "$diag"):${C_R}"
+    printf '    %stail of %q:%s\n' "$C_DIM" "${diag##*/}" "$C_R"
     read_untrusted "$diag" 2>/dev/null | tail -n 25 | sed 's/^/      /'
   else
     echo "    ${C_DIM}no _diag logs - the runner never got far enough to write one${C_R}"
@@ -403,18 +406,19 @@ mode_audit() {
   echo "${C_B}setuid binaries outside the distro baseline${C_R}"
   # Prune container image stores: every layer carries its own su/mount/passwd,
   # which flooded an earlier run with false positives. Pruning is faster too.
+  # A job names such a file as it likes, so NUL ends a name: half of one could
+  # be an option to dpkg.
   shown=0
-  while read -r f; do
-    [[ -n "$f" ]] || continue
+  while IFS= read -r -d '' f; do
     dpkg -S "$f" &>/dev/null && continue
-    printf '    %s\n' "$f"; shown=1
+    printf '    %q\n' "$f"; shown=1
   done < <(find / -xdev \
              \( -path /var/lib/docker -o -path /var/lib/containerd \
                 -o -path /var/lib/rancher -o -path /snap \
                 -o -path '*/overlay2' -o -path '*/snapshots' \
                 -o -path '/home/*/.local/share/docker' \) -prune -o \
-             -perm -4000 -type f -print 2>/dev/null \
-           | grep -vE '^/(usr/bin|usr/sbin|bin|sbin|usr/lib|usr/libexec)/' || true)
+             -perm -4000 -type f -print0 2>/dev/null \
+           | grep -zvE '^/(usr/bin|usr/sbin|bin|sbin|usr/lib|usr/libexec)/' || true)
   (( shown )) || echo "    (none)"
 
   echo "${C_B}out-of-tree kernel modules${C_R}"
@@ -890,8 +894,23 @@ mode_undrain() {
 # else: the converge counts those lines to report the handler as changed or
 # not. Everything else goes to stderr.
 # ===========================================================================
+# runner_outdated <n> - has the runner's unit, or anything it reads when it
+# starts, been replaced since it did? Not the PATs, which are read for each
+# request, nor what is in the runner's own tree, which its jobs write. The
+# registrations by their directory: a file's name holds an organisation's, and
+# any job can read the arguments of find.
+runner_outdated() {
+  local s="/usr/local/sbin/${RUNNER_SBIN_PREFIX}" lib="${RUNNER_LIB_DIR:-/usr/local/lib/runner-hardening}"
+  outdated "$(unit_of "$1")" "${RUNNER_HOST_ENV:-/etc/runner-hardening/host.env}" \
+    "${RUNNER_SYSTEMD_DIR:-/etc/systemd/system}/${RUNNER_UNIT}@.service" "$(dropin_dir "$1")" \
+    "/etc/runner-hardening/$(runner_user "$1").env" "${lib}/lib.sh" "${lib}/vendor.sh" \
+    /usr/local/libexec/runner-hardening "${s}-diskguard" "${s}-jitconfig" "${s}-jitreap" "${s}-reset" "${s}-cycle" \
+    "${RUNNER_CONFIG_DIR}/env" "${RUNNER_CONFIG_DIR}/registrations"
+}
+
 mode_restart_idle() {
   local n rc
+  [[ "${1:-}" =~ ^(--outdated)?$ ]] || die "usage: ${0##*/} restart-idle [--outdated]"
   systemctl daemon-reload
   while read -r n; do
     if [[ -e "$(dropin_dir "$n")/${DRAIN_CONF}" ]]; then
@@ -902,6 +921,7 @@ mode_restart_idle() {
       active/running|activating/auto-restart*) ;;
       *) continue ;;
     esac
+    if [[ -n "${1:-}" ]] && ! runner_outdated "$n"; then continue; fi
     # Asked again right before the restart, not once up front: a job handed
     # over in between must not be the one this kills.
     rc=0; runner_busy "$n" || rc=$?

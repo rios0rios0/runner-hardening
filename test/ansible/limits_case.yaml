@@ -5,7 +5,8 @@
       ansible.builtin.include_tasks: "{{ runner_host_tasks }}/memory_limits.yaml"
       vars:
         runner_memory_limits: "{{ limits_case.limits }}"
-        runner_count_resolved: 3
+        runner_count_resolved: "{{ (limits_case.places | default(0) * 2) or 3 }}"
+        runner_places_resolved: "{{ limits_case.places | default(0) }}"
 
     - name: "Note that they were accepted: {{ limits_case.name }}"
       ansible.builtin.set_fact:

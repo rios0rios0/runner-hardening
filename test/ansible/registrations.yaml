@@ -23,6 +23,25 @@
         more: []
         registrations: []
         kept: [1, 2, 3, 4, 5, 6]
+      - name: 'with places, every registration gets one runner in each'
+        places: 2
+        count: 6
+        more: [{org: 'second-org'}, {org: 'third-org', labels: 'self-hosted'}]
+        kept: [1, 2]
+        registrations:
+          - {name: 'second-org', where: 'second-org', scope: 'org', org: 'second-org', repo: '', group_id: 1, labels: 'self-hosted,linux,x64,internal', runners: [3, 4], pat_given: false}
+          - {name: 'third-org', where: 'third-org', scope: 'org', org: 'third-org', repo: '', group_id: 1, labels: 'self-hosted', runners: [5, 6], pat_given: false}
+      - name: 'with places and one registration, the main one keeps them all'
+        places: 2
+        count: 2
+        more: []
+        kept: [1, 2]
+        registrations: []
+      - name: 'runners beside places are refused'
+        places: 2
+        count: 4
+        more: [{org: 'second-org', runners: [3, 4]}]
+        refused: 'entry 1 gives runners, and this host has runner_places'
       - name: 'without further registrations, a changed main place keeps the stored PAT, as before'
         more: []
         registrations: []

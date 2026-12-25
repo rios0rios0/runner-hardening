@@ -74,7 +74,7 @@ by its own instructions is the same arrangement. This project replaces it:
 
 **On each runner host**
 
-- Ubuntu on `x86_64`: the roles are exercised on `24.04` (the converge workflow, on every pull request) and `26.04` (a live fleet converged from the shell installer); the shell installer before them was also tested on `22.04`
+- Ubuntu on `x86_64`: the roles are exercised on `24.04` and `26.04` (the converge workflow, on every pull request), and on a live fleet on `26.04` converged from the shell installer; the shell installer before them was also tested on `22.04`
 - kernel `5.11` or later and cgroup v2 — both needed for rootless overlayfs
 - Python 3, which every Ubuntu release ships
 - a machine that does nothing but CI: the roles refuse to run until `runner_host_dedicated: true` says so
@@ -176,6 +176,8 @@ shows each one in place.
 |-----------------------------------|------------------------------|---------|
 | `runner_host_dedicated`           | `false`                      | must be `true`. A converge dismantles rootful Docker, de-privileges accounts and deletes leftover build state, so every destructive step refuses to run on a box nobody has declared dedicated to CI |
 | `runner_count`                    | `auto`                       | runner count, or `auto` to size it from the box: one runner per vCPU or per 2 GB of RAM above a 1.5 GB reserve, whichever gives fewer. Lowering it retires the runners above the new count completely |
+| `runner_places`                   | `0`                          | GitHub only, for organisations that share the host: how many jobs it runs at a time, whichever organisation sent them. Each registration then has one runner in each place, and `runner_count` follows — see [Sharing every place of a host](#sharing-every-place-of-a-host-runner_places). `0`: no places |
+| `runner_place_turn`               | `5`                          | with `runner_places`, the seconds a runner that has just worked lets the other organisations of its place register first; `0` for none |
 | `runner_trust`                    | `internal`                   | `internal` keeps caches warm between jobs; `untrusted` resets the runner's home, tool cache, Docker and workspace before every job — see [Disk](#disk) |
 | `runner_heavy_runners`            | `1`                          | how many runners, from runner 1, also take heavy jobs; `0` for none — see [Memory](#memory) |
 | `runner_codeql_ram`               | `auto`                       | the `CODEQL_RAM`, in MB, every job sees: `auto` sizes it from the box, `off` leaves CodeQL to size itself |
@@ -314,7 +316,8 @@ GitHub does not let two organisations share an organisation-level runner, so a
 company with two organisations that wants both to build on the same hosts gives
 some runners of each host to the second one. Each entry of
 `runner_github_more_registrations` names a place and the runners that register
-there:
+there (to let every organisation use the whole host, see
+[`runner_places`](#sharing-every-place-of-a-host-runner_places)):
 
 | Key        | Default                  | Meaning |
 |------------|--------------------------|---------|
@@ -323,7 +326,7 @@ there:
 | `repo`     | (none)                   | the repository, required only when `scope` is `repo` |
 | `group_id` | `1`                      | the runner group, in *that* organisation; `1` is *Default* |
 | `labels`   | `runner_github_labels`   | the labels its runners register with |
-| `runners`  | (required)               | the runner numbers of this host that register there, such as `[5]` |
+| `runners`  | (required)               | the runner numbers of this host that register there, such as `[5]`; refused with `runner_places` |
 | `pat`      | (undefined)              | that organisation's admin PAT. Given, it is checked against the API before anything changes and written `0600 root:root` to `/etc/github-runner/registrations/<name>.pat`; undefined or empty, the host keeps the one it stores for this entry, as with `runner_github_pat` |
 
 ```yaml
@@ -382,6 +385,129 @@ still deleted where it registered.
 - **Rotate its PAT** with `playbooks/rotate_github_pat.yaml` and
   `runner_github_rotate_registration: 'second-org'`, or converge with a new
   `pat`.
+
+#### Sharing every place of a host (`runner_places`)
+
+With `runners`, a runner given to `second-org` stands idle while `your-org` has
+a queue. With `runner_places` the whole host builds for whoever has work, and
+still never runs more jobs at a time than it has places:
+
+```yaml
+# group_vars/github_runners.yaml
+runner_places: 2                      # two jobs at a time, whoever sent them
+runner_github_org: 'your-org'
+runner_github_pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_PAT', default=undef()) }}"
+runner_github_more_registrations:
+  - org: 'second-org'                 # no runners: it has one in every place
+    pat: "{{ lookup('ansible.builtin.env', 'RUNNER_GITHUB_SECOND_PAT', default=undef()) }}"
+
+# host_vars/build-04.yaml: a smaller host
+runner_places: 1
+```
+
+Each organisation has one runner in each place: here runners 1 and 2 are
+`your-org`'s, and 3 and 4 `second-org`'s, with 1 and 3 in place 1. All of them
+wait for work. When one gets a job, the root service `gha-places` takes the
+others of its place out of their queues, and lets them back when the job ends.
+Leave `runner_count` out: it follows from the places.
+
+- **Two jobs that arrive together.** GitHub may hand over a second job in the
+  second or two before the others are out of the queue. It refuses to delete a
+  runner that has a job
+  ([422](https://github.com/actions/actions-runner-controller/blob/master/controllers/actions.summerwind.net/runner_graceful_stop.go)),
+  so that job is never lost: it waits before its first step, in a
+  [job-started hook](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts),
+  and its log says so without naming anybody. GitHub does not document whether
+  that wait counts towards the job's
+  [`timeout-minutes`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax);
+  assume that it does.
+- **The organisations take turns.** The runner that has just worked lets the
+  others register first, for `runner_place_turn` seconds from the end of its
+  job. Its own cleanup runs in the same time, and it does not wait when there is
+  nobody to wait for.
+- **Heavy jobs and memory go by place.** `runner_heavy_runners` and
+  `runner_memory_limits` name places: `runner_heavy_runners: 1` gives the label
+  `heavy` to the runners of place 1, one of each organisation. Memory is divided
+  between the places, and each further runner costs about 100 MB of it.
+- **If the service stops**, systemd starts it again in two seconds, and it finds
+  the running jobs by their processes. If it does not answer for 30 seconds,
+  every runner registers again and waiting jobs start: two jobs may then share
+  a place, under the host's memory cap, until it is back.
+- **A cleanup that hangs** for 300 seconds after its job is ended by restarting
+  that runner's unit, so it cannot hold the place.
+- **`gha-admin verify`** fails when the service is down, when it is older than
+  the installed one, or when a runner rests while its place is free; `gha-admin diagnose <n>` says who has the place and since
+  when. A runner you stop or drain stays down.
+- **API calls:** two more for each job and each other organisation, a deletion
+  and a registration. A user's tokens share
+  [5,000 an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
+- **Your own variables do not go in a runner's `.env`**: every converge writes
+  that file anew, with places or without. Put them in a drop-in such as
+  `/etc/systemd/system/gha-runner@.service.d/50-env.conf`, as `Environment=`.
+
+What it does not do: a job that tampers with its own runner's tree can skip its
+own wait, though it cannot free or take a place. And the disk guard frees only
+the caches of a runner that is about to register, so a disk that another
+organisation's caches fill is freed when that organisation's runner starts again,
+after the job.
+
+With fewer places than before, the converge first lets the runners that are left
+over finish their jobs and removes them, and then lowers the number.
+
+To start on a host that is at work, set `runner_places` and converge.
+`your-org`'s runners that keep their number keep their caches. To go back, remove
+`runner_places`, and give `runner_count` and each entry's `runners` again.
+
+**That converge can stop a long job.** Each further runner takes its share of the
+reserve, so the memory all runners may use together goes down a little: on a host
+of 12 GB, from 8,955 MB with two runners to 8,785 MB with two places for two
+organisations, and to 8,615 MB for three. A lower limit drains every runner
+first (see [below](#memory)), and a job that still works
+after `runner_drain_timeout`, 30 minutes by default, is stopped. Converge when
+nobody builds, or give `runner_drain_timeout` the length of your longest job for
+that converge. Adding an organisation later is the same.
+
+#### A runner that changes organisation is emptied first
+
+Before a runner registers at another organisation or repository than the one it
+last worked for, it gets a new home, tool cache, tree and Docker data, with or
+without `runner_places`. The old ones are put where only root can enter, and
+deleted there. What it or its containers own in `/tmp`, `/var/tmp`, `/dev/shm`,
+`/dev/mqueue`, `/run/lock`, `/run/screen` and `/var/crash` goes too, and so do
+its processes, core dumps, System V memory, semaphores and queues, journal, mail
+and crontab. The host keeps the record in
+`/var/lib/runner-hardening/registered/`; an interrupted reset starts again from
+the beginning, and the runner does not register until it is done. The first
+converge with this release cannot know what the runners of a *further*
+registration did before, so each of those is emptied once.
+
+- **`runner_home_seed` is put in again** from its source on the host. A source
+  that is gone is a line in the runner's log.
+- **`runner_home_keep_extra` is not carried over**, because a job of the last
+  organisation could write there. In every other reset it works as before.
+- **Deleting takes five minutes at most.** What is left by then is closed to
+  every user, and a line in the log names it with its size. The daily janitor
+  goes on with it, with the same limit, until it is gone.
+- **A runner whose home, tool cache or tree is a volume of its own, or holds one,
+  cannot be shared between organisations**: it cannot be put aside, so the runner
+  does not register at the second one, and its log says which volume it is.
+- **`/`, `/home` and `/opt` must be root's, and nobody else may write there**, or
+  a job could exchange another runner's directories. With more than one
+  registration a converge stops before it changes anything when that is not so.
+- **A runner that cannot be emptied does not register.** Its log says why, and a
+  converge puts back what is missing.
+
+What this does not promise: organisations on one host share a kernel and a
+machine. It holds against what the jobs of the last organisation left, and
+against a neighbour that gets in the way while a runner is emptied. It does not
+stop jobs of two runners that work together against the next organisation: a
+process of the neighbour's that still has a file or a segment of memory open can
+go on reading it, and a program of the emptied runner's that the neighbour hid in
+a directory of its own still runs as that runner. Nor does it look at the
+kernel's persistent keyring of the user, at a directory that somebody made on the
+host by hand and left open to every user, or at the time that a disk full of
+files needs. **Organisations that do not trust each other belong on hosts of
+their own.**
 
 ### Azure Pipelines (`runner_azure_devops`)
 
@@ -676,7 +802,7 @@ answers every question:
 | `sandbox-off`      | strips the sandbox, to diagnose |
 | `drain [n…]`       | lets runners finish their jobs, bounded by `runner_drain_timeout`, then keeps them stopped; every instance when no number is given |
 | `undrain [n…]`     | puts drained runners back; every drained one when no number is given |
-| `restart-idle`     | restarts every runner that is not running a job |
+| `restart-idle`     | restarts every runner that is not running a job; with `--outdated`, only those that started before the files installed now |
 | `busy <n>`         | exits 0 while a job's worker runs in runner `n`'s unit |
 | `instances`        | prints the instance numbers that exist |
 
@@ -843,7 +969,8 @@ full reset.
 Either way a reset keeps only what the rootless daemon needs — its user unit,
 the link that enables it, and its data root, which is emptied through Docker
 rather than deleted under a running daemon — plus whatever
-`runner_home_keep_extra` and `runner_home_seed` name. Under `untrusted` those
+`runner_home_keep_extra` and `runner_home_seed` name (a runner that changes
+organisation [keeps nothing](#a-runner-that-changes-organisation-is-emptied-first)). Under `untrusted` those
 paths survive every reset, so the converge warns when either is set there.
 The daemon's user unit survives too, and a job can rewrite it, so on its first
 run the guard keeps a root-owned copy of each runner's,

@@ -1,0 +1,38 @@
+---
+# Which registration each runner last worked for, in a root-owned file that
+# survives a reboot. gha-jitconfig registers a runner only where its record
+# says, and otherwise empties it first (gha-reset), which then writes the new
+# record. So this only ever writes a record that is missing, and only where
+# the answer is known (a reset that did not end leaves one that names nobody,
+# and that one stays), before the helpers that ask for it are installed:
+#   - a runner that the main registration kept until now, on a host from before
+#     the record: its caches are that organisation's, and stay;
+#   - a runner this converge creates: nobody has worked on it.
+# Any other runner without a record may have come from another organisation
+# with everything it had, which is what nobody checked before. It gets none, and
+# is emptied once, before its next registration.
+
+- name: 'Create the directory of the records'
+  ansible.builtin.file:
+    path: "{{ _runner_github_worked_for_dir }}"
+    state: 'directory'
+    owner: 'root'
+    group: 'root'
+    mode: '0700'
+
+- name: 'Record whom each runner works for, where that is known'
+  ansible.builtin.copy:
+    content: "{{ _known }}\n"
+    dest: "{{ _runner_github_worked_for_dir }}/{{ runner_user_prefix }}{{ item }}"
+    owner: 'root'
+    group: 'root'
+    mode: '0600'
+    force: false
+  loop: "{{ runner_instances }}"
+  vars:
+    _known: >-
+      {{ _runner_github_stored_main if item in _runner_github_stored_main_runners
+         else (_runner_github_registrations | selectattr('runners', 'contains', item) | map(attribute='name') | first
+               | default(_runner_github_main_name)) if item not in _runner_github_seen_runners
+         else '' }}
+  when: "_known | length > 0"

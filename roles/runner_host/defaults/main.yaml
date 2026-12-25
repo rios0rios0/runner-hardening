@@ -14,6 +14,17 @@ runner_host_dedicated: false
 # per job; never below 1.
 runner_count: 'auto'
 
+# With several organisations on one host: how many jobs it runs at a time,
+# whichever of them sent the job. Every registration then has one runner in
+# each place, runner_count follows from that, and the runner numbers in
+# runner_heavy_runners and runner_memory_limits are the numbers of places. 0: no
+# places, and runner_count runners which all work at the same time. GitHub only.
+runner_places: 0
+
+# Seconds a runner that has just worked lets the others of its place register
+# first, so that two busy organisations take turns. 0 for none.
+runner_place_turn: 5
+
 # internal: caches stay warm between jobs. untrusted: before every job the
 # runner's home, tool cache, Docker and workspace are reset.
 runner_trust: 'internal'
@@ -65,11 +76,12 @@ runner_disk_hard_pct: 90
 # A cache entry no job has read in this many days is the first to go.
 runner_stale_days: 7
 
-# Extra $HOME-relative paths a home reset must keep.
+# Extra $HOME-relative paths a home reset must keep. Not the one of a runner that
+# changes organisation, which keeps nothing.
 runner_home_keep_extra: []
 
 # {relative_path: source on the box}: copied once into every runner home, owner
-# fixed, mode kept. Every key is also kept by a home reset.
+# fixed, mode kept. Every key is also kept by a home reset, or copied again.
 runner_home_seed: {}
 
 runner_dismantle_rootful_docker: true

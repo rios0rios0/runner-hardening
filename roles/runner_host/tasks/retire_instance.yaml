@@ -136,6 +136,10 @@
     state: 'absent'
   loop:
     - "{{ _runner_host_toolcache_prefix }}{{ runner_user_prefix }}{{ _runner_host_n }}"
+    # What a reset for another organisation put aside and could not delete.
+    - "/home/.{{ runner_user_prefix }}{{ _runner_host_n }}.emptied"
+    - "{{ _runner_host_toolcache_prefix | dirname }}/.{{ _runner_host_toolcache_prefix | basename }}{{ runner_user_prefix }}{{ _runner_host_n }}.emptied"
+    - "{{ runner_base_dir }}/.{{ _runner_host_n }}.emptied"
     - "{{ runner_base_dir }}/{{ _runner_host_n }}"
   loop_control:
     loop_var: '_runner_host_tree'
@@ -147,3 +151,15 @@
   ansible.builtin.file:
     path: "{{ _runner_host_state_dir }}/rootless/{{ runner_user_prefix }}{{ _runner_host_n }}.docker.service"
     state: 'absent'
+
+# And whom it worked for (GitHub), with the environment a host with places
+# mounts into it: a later runner of the same number is another one.
+- name: "Remove the registration record and the environment of runner {{ _runner_host_n }}"
+  ansible.builtin.file:
+    path: "{{ _runner_host_record }}"
+    state: 'absent'
+  loop:
+    - "{{ _runner_host_state_dir }}/registered/{{ runner_user_prefix }}{{ _runner_host_n }}"
+    - "{{ _runner_host_etc_dir }}/{{ runner_user_prefix }}{{ _runner_host_n }}.env"
+  loop_control:
+    loop_var: '_runner_host_record'

@@ -1,0 +1,3 @@
+kind: 'Security'
+body: 'fixed a runner that moves to another organisation or repository keeping the home, tool cache, tree, Docker data and temporary files of the one before: it now gets a new home, tool cache and tree before it registers there, with `runner_home_seed` and without `runner_home_keep_extra`, and does not register when it cannot be emptied, and the runners of a further registration are emptied once after this upgrade, because nobody knows whom they worked for'
+time: '2026-12-24T22:24:16.888473954Z'

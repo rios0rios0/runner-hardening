@@ -1,0 +1,50 @@
+---
+# Pure: assert and set_fact only, no host access (test/ansible/places.yaml
+# drives it). Checks runner_places and what must not be given beside it, and
+# sets runner_places_resolved: the number of places, 0 for a host without.
+# Inputs: runner_places, runner_place_turn, runner_count, runner_flavor, and
+# runner_registration_count, from the vendor role: how many registrations the
+# runners of this host are shared between.
+
+- name: 'Check the number of places'
+  ansible.builtin.assert:
+    # Leading zeros are refused, not trimmed: the runtime's bash arithmetic
+    # reads 08 as octal and dies on it far from here.
+    that:
+      - "runner_places | default(0, true) | string | trim is match('^(0|[1-9][0-9]*)$')"
+      - "runner_place_turn | default(5) | string | trim is match('^(0|[1-9][0-9]*)$')"
+    fail_msg: >-
+      runner_places is how many jobs this host runs at a time, whichever organisation
+      sent them: a positive whole number, or 0 for a host without places. Got
+      '{{ runner_places | default('') }}'. runner_place_turn is a number of seconds, 0 for none; got
+      '{{ runner_place_turn | default('') }}'.
+    quiet: true
+
+- name: 'Note the number of places'
+  ansible.builtin.set_fact:
+    runner_places_resolved: "{{ runner_places | default(0, true) | string | trim | int }}"
+
+- name: 'Check that the flavour knows places'
+  ansible.builtin.assert:
+    that: "runner_flavor | default('github') == 'github'"
+    fail_msg: >-
+      runner_places is for GitHub Actions runners: an Azure Pipelines agent serves every
+      project of its organisation already. Remove runner_places from this host, or
+      set it to 0.
+    quiet: true
+  when: "runner_places_resolved | int > 0"
+
+# With places the count follows from them. One that the inventory gives as well,
+# and that says something else, is a host somebody still thinks of the old way.
+- name: 'Check that no other runner count is given beside the places'
+  ansible.builtin.assert:
+    that: "runner_count | string | trim in ['auto', _places_count | string]"
+    fail_msg: >-
+      This host has runner_places: {{ runner_places_resolved }}, which makes {{ _places_count }} runners: one in each
+      place for each of its {{ runner_registration_count | default(1) }} registration(s). The inventory also gives
+      runner_count: {{ runner_count }}. Remove runner_count for this host: with places the
+      count follows from them.
+    quiet: true
+  vars:
+    _places_count: "{{ (runner_places_resolved | int) * (runner_registration_count | default(1) | int) }}"
+  when: "runner_places_resolved | int > 0"

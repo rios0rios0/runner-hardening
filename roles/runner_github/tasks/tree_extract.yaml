@@ -60,25 +60,17 @@
       {{ (_runner_github_dependencies.stderr_lines + _runner_github_dependencies.stdout_lines) | last | default('') }}
   when: "_runner_github_dependencies is not skipped and _runner_github_dependencies.rc != 0"
 
-# follow: false changes the links in the tree, never what they point at.
-- name: 'Hand the staging copy to the runner user'
-  ansible.builtin.file:
-    path: "{{ _runner_github_staging }}"
-    state: 'directory'
-    owner: "{{ _runner_github_user }}"
-    group: "{{ _runner_github_user }}"
-    recurse: true
-    follow: false
-
-# tar restores the archive's mode onto the target dir; pin it rather than
-# inherit it.
-- name: 'Pin the mode of the tree itself'
-  ansible.builtin.file:
-    path: "{{ _runner_github_staging }}"
-    state: 'directory'
-    owner: "{{ _runner_github_user }}"
-    group: "{{ _runner_github_user }}"
-    mode: '0750'
+# Only what lies in the staging copy, which itself stays root's and closed until
+# root has nothing more to do in it. A drained runner's Docker and whatever a job
+# left still run as its user, and `recurse` of the file module gives the
+# directory away first and then walks it by name: a link put in the way would
+# hand that user a file of root's. -h changes a link, never what it points at.
+- name: 'Hand what is in the staging copy to the runner user'
+  ansible.builtin.command:
+    argv: ['find', "{{ _runner_github_staging }}", '-mindepth', '1', '-maxdepth', '1',
+           '-exec', 'chown', '-R', '-h', "{{ _runner_github_user }}:{{ _runner_github_user }}", '--', '{}', '+']
+  register: '_runner_github_handed'
+  changed_when: "_runner_github_handed.rc == 0"
 
 - name: 'Move the tree being replaced aside'
   ansible.builtin.command:
@@ -94,6 +86,16 @@
   ansible.builtin.command:
     argv: ['mv', '-T', '--', "{{ _runner_github_retired }}/run-ephemeral.sh", "{{ _runner_github_staging }}/run-ephemeral.sh"]
     removes: "{{ _runner_github_retired }}/run-ephemeral.sh"
+
+# The last step on the tree itself, whose name only root can exchange.
+- name: 'Open the tree to its runner user'
+  ansible.builtin.file:
+    path: "{{ _runner_github_staging }}"
+    state: 'directory'
+    owner: "{{ _runner_github_user }}"
+    group: "{{ _runner_github_user }}"
+    mode: '0750'
+    follow: false
 
 - name: 'Put the new tree in place'
   ansible.builtin.command:
