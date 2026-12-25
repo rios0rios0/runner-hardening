@@ -187,7 +187,8 @@ leave() {
     as "$n" mkdir "$d/dir-of-$n" "$d/dir-of-$n"$'\n'
     as "$n" touch "$d/dir-of-$n/file" "$d/dir-of-$n"$'\n'"$CANARY"
   done
-  as "$n" systemd-run --user --quiet --collect setsid sleep "10000$n"
+  # No setsid: it would fork, and systemd ends the service with the first process.
+  as "$n" systemd-run --user --quiet --collect --service-type=exec sleep "10000$n"
   if command -v crontab >/dev/null; then echo '0 0 1 1 * true' | as "$n" crontab -; else echo "skip  crontab: not on this image" >&2; fi
 } >/dev/null
 left() {
@@ -199,7 +200,7 @@ left() {
   for d in "${SHARED[@]}"; do
     if [[ -d "$d" ]]; then find "$d" -xdev -user "$u" \( -name '*left-by-*' -o -name 'dir-of-*' -o -name file -o -name "${CANARY#/}" \) -printf 'path %p\0' | sort -z | tr '\n\0' '?\n'; fi
   done
-  if pgrep -u "$u" -f "^sleep 10000$n\$" >/dev/null; then echo process; fi
+  if pgrep -u "$u" -f "(^|/)sleep 10000$n\$" >/dev/null; then echo process; fi
   if [[ -e "/var/spool/cron/crontabs/gha$n" ]]; then echo crontab; fi
 }
 same() { if [[ "$2" == "$3" ]]; then ok "$1"; else fail "$1" "expected [$2], got [$3]"; fi; }
@@ -327,6 +328,20 @@ if runuser -u gha2 -- env DOCKER_HOST="unix:///run/user/$(id -u gha2)/docker.soc
 else
   fail "should have its rootless Docker back" "docker version fails"
 fi
+
+# What a power cut in the middle of a reset leaves: no home, no tool cache, no
+# runtime directory. And a directory where systemd mounts a file.
+systemctl stop "$(unit 2)"
+as 2 rm -f "$BASE/2/.env"; as 2 mkdir -p "$BASE/2/.env/x"
+systemctl start --no-block "$(unit 2)"
+check "should start again after a job left a directory for .env" 90 listening second-org
+systemctl stop "$(unit 2)"
+systemctl stop "user@$(id -u gha2).service" "user-runtime-dir@$(id -u gha2).service"
+echo '-' > "$RECORDS/gha2"
+mv -T /home/gha2 "$D/cut-home"; mv -T /opt/hostedtoolcache-gha2 "$D/cut-toolcache"
+systemctl start --no-block "$(unit 2)"
+check "should empty it again after a reset that was cut short" 240 listening second-org
+same "should have its home back" "gha2 750" "$(stat -c '%U %a' /home/gha2 2>&1)"
 if give second-org 2; then check "should work after that" 40 says 2 "JOB $JOB END"; fi
 
 echo; echo "over all of it"
@@ -344,6 +359,8 @@ rm -f /usr/local/bin/curl
 if (( FAILED > 0 )); then
   echo; printf '%s\n' "$events"; cat "$D/api.log"
   journalctl --no-pager -o short-precise --since "$SINCE" -u gha-places.service -u "$(unit 1)" -u "$(unit 2)" | tail -n 300
+  echo; journalctl --no-pager -o short-precise --since "$SINCE" -u "user@$(id -u gha2).service" -u "user-runtime-dir@$(id -u gha2).service" | tail -n 60
+  systemctl --no-pager --full status "$(unit 2)" "user@$(id -u gha2).service"
 fi
 echo; echo "${FAILED} failed"
 exit "$(( FAILED > 0 ))"

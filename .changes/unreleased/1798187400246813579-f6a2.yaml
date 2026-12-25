@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed runners that change their organisation on a real host: `gha-reset` ran among the mounts that systemd makes for the unit, where the home is one, so it refused to empty the runner and the runner never registered again; a reset that was cut short, or a job that left a directory for `.env`, no longer keeps the unit from starting'
+time: '2026-12-25T08:30:00.246813579Z'

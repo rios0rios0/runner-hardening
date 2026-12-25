@@ -55,7 +55,7 @@ NOTE_ID=""; NOTE_INV=""; NOTE_STEP=""
 
 declare -A UIDS=() W_PID=() W_START=() W_INV=() TOLD=() WRITTEN=()
 declare -A DOOR=() HOLDER=() INV=() START=() SINCE=() LAST=() TURN_END=() GONE=()
-declare -A DROP_PID=() DROP_AT=() DROP_WAIT=() DROP_SAID=()
+declare -A DROP_PID=() DROP_AT=() DROP_WAIT=() DROP_SAID=() ENV_PID=()
 
 # proc_start <pid> -> PROC_START, when the process started, in ticks since the
 # boot; 1 when there is no such process any more
@@ -276,6 +276,20 @@ wake() {
   done
 }
 
+# keep_env_a_file <n> - systemd mounts a file of root's over the tree's .env
+# (instance.conf.j2), for every command of the unit. It cannot where a job left a
+# directory, so the unit would fail before its first command, from then on, and
+# only somebody outside of it can put that right. As the runner's user, and in
+# the background: the job chose how much there is to delete.
+keep_env_a_file() {
+  local n="$1" env="${RUNNER_BASE}/${1}/.env"
+  [[ -L "$env" ]] || { [[ -e "$env" && ! -f "$env" ]]; } || return 0
+  if [[ -n "${ENV_PID[$n]:-}" ]] && kill -0 "${ENV_PID[$n]}" 2>/dev/null; then return 0; fi
+  # shellcheck disable=SC2016  # the inner sh expands its own argument
+  as_runner "$n" timeout -s KILL 60 sh -c 'rm -rf -- "$1" && : > "$1"' _ "$env" &
+  ENV_PID[$n]=$!
+}
+
 # look_at <p> - one place, once a second
 look_at() {
   local p="$1" n first="" h="${HOLDER[$1]}" state was="${DOOR[$1]}"
@@ -326,7 +340,10 @@ look_at() {
     else
       tell "$n" "free"
     fi
-    if (( n != h )) && [[ -z "${W_PID[$n]:-}" ]]; then close_out "$n" "${DOOR[$p]}"; fi
+    if (( n != h )) && [[ -z "${W_PID[$n]:-}" ]]; then
+      close_out "$n" "${DOOR[$p]}"
+      keep_env_a_file "$n"
+    fi
   done
   if [[ "$was" == "closed" && "${DOOR[$p]}" == "open" ]]; then wake "$p"; fi
 }

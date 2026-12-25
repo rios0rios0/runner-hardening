@@ -354,6 +354,14 @@ run-helper sets to 0 even on a terminated error.
   runner without a record is emptied too: `worked_for.yaml` writes one only where
   the answer is known, before the helpers that ask for it. Nothing that a job
   wrote is read or carried over.
+- **A `+` command still sees the unit's mounts.** systemd takes the sandbox away
+  from `ExecStartPre=+`, but not `ReadWritePaths=` and `BindReadOnlyPaths=`: the
+  home, the tool cache and the tree are mount points there, and cannot be renamed.
+  So `gha-jitconfig` calls `gha-reset` through `nsenter --target 1 --mount`. And a
+  path of those two that is missing, or of the wrong kind, stops the unit before
+  its first command, which could have put it right: hence the `-` in the drop-in,
+  its `Wants=user-runtime-dir@`, and `keep_env_a_file` in `gha-places`. No double
+  shows any of this; `test/converge/places.sh` does.
 - **Put aside, then make new; never clean in place.** A job may have opened its
   directories to every other runner, and those run jobs while root empties them.
   So `gha-reset` renames the home and the tool cache whole into a directory of

@@ -171,7 +171,7 @@ advance() { printf '%s.00 0.00\n' "$(( $(now) + $1 ))" > "$BOX/state/uptime"; }
 service_starts() {
   UIDS=(); W_PID=(); W_START=(); W_INV=(); TOLD=(); WRITTEN=()
   DOOR=(); HOLDER=(); INV=(); START=(); SINCE=(); LAST=(); TURN_END=(); GONE=()
-  DROP_PID=(); DROP_AT=(); DROP_WAIT=(); DROP_SAID=()
+  DROP_PID=(); DROP_AT=(); DROP_WAIT=(); DROP_SAID=(); ENV_PID=()
   setup
   look >> "$BOX/state/service.log" 2>&1
 }
@@ -988,8 +988,10 @@ it_makes_room_for_the_file_that_is_mounted_over_env() {
   mkdir -p "$BOX/opt/actions-runner/1/.env/x"
   echo keep > "$BOX/precious"; ln -s "$BOX/precious" "$BOX/opt/actions-runner/2/.env"
 
-  # when both start
-  all_up
+  # when the service looks, as whoever runs this
+  printf '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done; shift\nexec "$@"\n' > "$BOX/bin/setpriv"; chmod 0755 "$BOX/bin/setpriv"
+  seconds 1
+  wait "${ENV_PID[1]:-}" "${ENV_PID[2]:-}"
 
   # then there is a plain file, and what the link pointed at is as it was
   for n in 1 2; do got+="$(stat -c %F "$BOX/opt/actions-runner/$n/.env"), "; done

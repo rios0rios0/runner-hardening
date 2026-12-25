@@ -127,19 +127,10 @@ load_registration() {
 # run_reset <n> - empties runner n for the registration it is given to, which
 # gha-reset looks up for itself: an argument would show it to every job on the
 # host (gh_address in vendor.sh). Its output is the unit's journal.
-run_reset() { /usr/local/sbin/gha-reset "$1"; }
-
-# keep_env_a_file <n> - with places, a root-owned file is mounted over the
-# tree's .env (instance.conf.j2). A job could leave a directory there, and the
-# mount, and with it the unit, would fail from then on. As the runner's user.
-keep_env_a_file() {
-  local f; f="$(runner_dir "$1")/.env"
-  places_on || return 0
-  if [[ ! -f "$f" || -L "$f" ]]; then
-    # shellcheck disable=SC2016  # the inner sh expands its own argument
-    as_runner "$1" sh -c 'rm -rf -- "$1" && : > "$1"' _ "$f" || true
-  fi
-}
+# In the host's mounts, not in the unit's: a "+" in front of a command takes the
+# sandbox away, but not ReadWritePaths= and BindReadOnlyPaths=, so here the home,
+# the tool cache and the tree are mounts of their own, which nothing can rename.
+run_reset() { nsenter --target 1 --mount -- /usr/local/sbin/gha-reset "$1"; }
 
 main() {
   local n="${1:-}" u labels body resp jit f key place
@@ -178,7 +169,6 @@ main() {
     load_registration "$n"
     if [[ "$(gh_registration_key)" == "$key" ]]; then break; fi
   done
-  keep_env_a_file "$n"
 
   u=$(runner_user "$n")
 

@@ -811,6 +811,20 @@ it_never_registers_a_runner_that_it_cannot_empty() {
 }
 it_never_registers_a_runner_that_it_cannot_empty
 
+it_empties_a_runner_in_the_mounts_of_the_host() {
+  # given the unit's own mounts, in which the home is one and cannot be renamed
+  local got
+  used_box
+  printf '#!/bin/sh\necho "$@"\n' > "$BOX/bin/nsenter"; chmod 0755 "$BOX/bin/nsenter"
+
+  # when gha-jitconfig has runner 1 emptied
+  got=$( . "${GITHUB_FILES}/gha-jitconfig.sh"; run_reset 1 )
+
+  # then that happens in the first process's
+  assert_eq "should leave the mounts of the unit" "--target 1 --mount -- /usr/local/sbin/gha-reset 1" "$got"
+}
+it_empties_a_runner_in_the_mounts_of_the_host
+
 it_empties_a_runner_nobody_knows_anything_about() {
   # given a runner without a record
   used_box; registrations "1 2" "3"; mkdir -p "$BOX/opt/actions-runner/3"
