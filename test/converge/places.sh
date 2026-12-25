@@ -156,6 +156,8 @@ waiting() {
 }
 # listening <org> - registered, and its listener is up to take a job
 listening() { waiting "$1" && is "${RUNNER[$1]}" SubState running && [[ "$(cat "/run/gha-runner/${RUNNER[$1]}.id" 2>/dev/null)" == "$ID" ]]; }
+# settled <org> - it listens, or its reset has refused, which waiting does not mend
+settled() { listening "$1" || says "${RUNNER[$1]}" "could not be emptied"; }
 both_listen() { listening your-org && listening second-org; }
 # give <org> <seconds> - GitHub hands it a job; its id is in JOB
 give() {
@@ -313,7 +315,8 @@ install -d "$D/victim"; echo 'not of any runner' > "$D/victim/file"
 as 2 mkdir -p /home/gha2/.cache; as 2 chmod 0777 /home/gha2 /home/gha2/.cache; chmod 0777 /opt/hostedtoolcache-gha2 "$BASE/2"
 setsid runuser -u gha1 -- env -C /home/gha2 bash -c "while :; do mv -T .cache .c && ln -s $D/victim .cache; rm -f .cache; mv -T .c .cache; done" >/dev/null 2>&1 & attacker=$!
 systemctl start --no-block "$(unit 2)"
-check "should register once it has been emptied" 240 listening second-org
+within 240 settled second-org
+check "should register once it has been emptied" 1 listening second-org
 kill -KILL -- "-$attacker"; wait "$attacker" 2>/dev/null
 same "should not be led into a directory of root's" "not of any runner" "$(cat "$D/victim/file" 2>&1)"
 same "should be closed to the other runner" "" "$(as 1 ls -a /home/gha2 /opt/hostedtoolcache-gha2 "$BASE/2" 2>/dev/null)"
@@ -334,13 +337,15 @@ fi
 systemctl stop "$(unit 2)"
 as 2 rm -f "$BASE/2/.env"; as 2 mkdir -p "$BASE/2/.env/x"
 systemctl start --no-block "$(unit 2)"
-check "should start again after a job left a directory for .env" 90 listening second-org
+within 90 settled second-org
+check "should start again after a job left a directory for .env" 1 listening second-org
 systemctl stop "$(unit 2)"
 systemctl stop "user@$(id -u gha2).service" "user-runtime-dir@$(id -u gha2).service"
 echo '-' > "$RECORDS/gha2"
 mv -T /home/gha2 "$D/cut-home"; mv -T /opt/hostedtoolcache-gha2 "$D/cut-toolcache"
 systemctl start --no-block "$(unit 2)"
-check "should empty it again after a reset that was cut short" 240 listening second-org
+within 240 settled second-org
+check "should empty it again after a reset that was cut short" 1 listening second-org
 same "should have its home back" "gha2 750" "$(stat -c '%U %a' /home/gha2 2>&1)"
 if give second-org 2; then check "should work after that" 40 says 2 "JOB $JOB END"; fi
 

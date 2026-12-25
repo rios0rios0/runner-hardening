@@ -1,0 +1,3 @@
+kind: 'Added'
+body: 'added a check that stops the converge of a host with several registrations, before it changes anything, when others than root can write in `/`, `/home` or `/opt`: a job could then exchange the directories of another runner, and `gha-reset` refuses to empty one there'
+time: '2026-12-25T09:30:00.135792468Z'

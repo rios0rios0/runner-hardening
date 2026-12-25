@@ -537,9 +537,11 @@ These sets live in more than one file and drift silently:
 8. `test/ansible/registrations.yaml`: what `registrations.yaml` works out from
    each `runner_github_more_registrations` answer, every answer it refuses,
    that no PAT enters a fact, and the rendered `env` and registration files;
-9. `test/ansible/places.yaml`: the count that follows from `runner_places`, what
+9. `test/ansible/parents.yaml`: that a directory above the runners which others
+   than root can change stops the converge;
+10. `test/ansible/places.yaml`: the count that follows from `runner_places`, what
    is refused beside it, and the drop-ins, `host.env` and service it renders;
-10. `ansible-playbook --syntax-check` on every `playbooks/*.yaml`.
+11. `ansible-playbook --syntax-check` on every `playbooks/*.yaml`.
 
 `test/runtime/harness.sh` is what every runtime test file sources. It lays out
 a scratch box shaped like a real one (`new_box`), and drives the real scripts

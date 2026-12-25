@@ -491,6 +491,9 @@ registration did before, so each of those is emptied once.
 - **A runner whose home, tool cache or tree is a volume of its own, or holds one,
   cannot be shared between organisations**: it cannot be put aside, so the runner
   does not register at the second one, and its log says which volume it is.
+- **`/`, `/home` and `/opt` must be root's, and nobody else may write there**, or
+  a job could exchange another runner's directories. With more than one
+  registration a converge stops before it changes anything when that is not so.
 - **A runner that cannot be emptied does not register.** Its log says why, and a
   converge puts back what is missing.
 

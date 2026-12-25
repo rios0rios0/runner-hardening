@@ -56,6 +56,10 @@
 - name: 'Check the further registrations'
   ansible.builtin.import_tasks: 'registrations.yaml'
 
+- name: 'Check the directories above runners that can change their organisation'
+  ansible.builtin.include_tasks: 'parents.yaml'
+  when: "runner_registration_count | int > 1"
+
 - name: 'Check and store the admin PAT'
   ansible.builtin.import_tasks: 'credentials.yaml'
 

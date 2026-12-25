@@ -300,7 +300,7 @@ unset -f put_unit_back|the disk guard is older
 unset -f seed_path|the shared library is older
 printf half > "$BOX/cache/actions-runner-2.338.2.tar.gz"|no whole runner release
 : > "$BOX/var/lib/runner-hardening/rootless/gha1.docker.service"|no copy of the rootless Docker unit
-is_roots() { [[ "$1" != */opt ]]; }|can be changed by others than root
+is_roots() { OPEN="$1"; [[ "$1" != */opt ]]; }|/opt can be changed by others than root
 mounted "$HOME1" ext4|gha1 is a file system of its own
 mounted "$TOOLS1" fuse.x user_id=0|hostedtoolcache-gha1 is a file system of its own
 mounted "$TREE1/_work" xfs|/1/_work is a file system of its own
@@ -318,11 +318,12 @@ it_looks_at_every_directory_above() {
     # when root asks whether a name there can be exchanged
     got+="$(MODES="$modes" in_reset 'read -r u1 m1 u2 m2 <<<"$MODES"; realpath() { echo /home; }
       stat() { if [[ "$4" == / ]]; then set -- "$2" "$u1" "$m1"; else set -- "$2" "$u2" "$m2"; fi; if [[ "$1" == %u ]]; then echo "$2"; else echo "$3"; fi; }
-      real_is_roots /home && echo yes || echo no') "
+      real_is_roots /home && echo yes || echo "$OPEN,"') "
   done
 
   # then only the one that is root's all the way is safe
-  assert_eq "should trust only what is root's up to the top" "yes no no no " "$got"
+  assert_eq "should trust only what is root's up to the top, and say what is not" \
+    "yes /home (owner 1000, mode 755), / (owner 0, mode 1777), /home (owner 0, mode 775), " "$got"
 }
 it_looks_at_every_directory_above
 

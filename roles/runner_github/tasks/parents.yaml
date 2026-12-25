@@ -1,0 +1,29 @@
+---
+# Reads only. Whoever may write in the directory above a runner's home, tool cache
+# or tree can put another one in its place, so gha-reset empties no runner there,
+# and a runner that changes its organisation would never register. Said here,
+# before anything changes, and not in the log of a runner that stays down.
+# Changing the mode is left to a person: something may count on it.
+- name: 'Look at the directories above the runners'
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: true
+    get_checksum: false
+    get_mime: false
+  loop: "{{ _runner_github_parents }}"
+  register: '_runner_github_parent_stats'
+
+- name: 'Check that only root can change them'
+  ansible.builtin.assert:
+    that: >-
+      not item.stat.exists
+      or (item.stat.uid == 0 and not item.stat.wgrp and not item.stat.woth)
+    fail_msg: >-
+      {{ item.item }} can be changed by others than root ({{ item.stat.pw_name | default(item.stat.uid | default('')) }},
+      mode {{ item.stat.mode | default('') }}). On a host of several organisations a job could then put a
+      directory of its own in the place of another runner's. Give it to root and take the
+      write permission from everybody else (chown root {{ item.item }}; chmod go-w {{ item.item }}), then converge again.
+    quiet: true
+  loop: "{{ _runner_github_parent_stats.results }}"
+  loop_control:
+    label: "{{ item.item }}"

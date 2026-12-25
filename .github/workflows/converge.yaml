@@ -109,6 +109,15 @@ jobs:
             exit 1
           fi
 
+      # Hosted images leave /opt open to every user. No server's is, and on a host
+      # of several organisations the roles and gha-reset refuse one that is.
+      - name: 'Give the VM the /opt of a server'
+        shell: 'bash'
+        run: |
+          stat -c '%n %U %a' / /home /opt
+          sudo chown root:root /opt
+          sudo chmod 0755 /opt
+
       - name: 'Install ansible-core'
         shell: 'bash'
         run: |

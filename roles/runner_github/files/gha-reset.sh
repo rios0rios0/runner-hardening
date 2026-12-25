@@ -117,13 +117,16 @@ stop_everything() {
 }
 
 # is_roots <dir> - may nobody but root exchange a name in it, or on the way to it?
+# When somebody may, OPEN says where.
 is_roots() {
-  local d mode
+  local d mode uid
+  OPEN="$1"
   d=$(realpath -e -- "$1") || return 1
   while :; do
-    [[ "$(stat -c %u -- "$d")" == "0" ]] || return 1
+    uid=$(stat -c %u -- "$d")
     mode=$(stat -c %a -- "$d")
-    (( (8#$mode & 8#022) == 0 )) || return 1
+    OPEN="${d} (owner ${uid}, mode ${mode})"
+    [[ "$uid" == "0" ]] && (( (8#$mode & 8#022) == 0 )) || return 1
     [[ "$d" != "/" ]] || return 0
     d="${d%/*}"; d="${d:-/}"
   done
@@ -527,7 +530,7 @@ main() {
   [[ -s "$(unit_reference)" ]] || die "no copy of the rootless Docker unit at $(unit_reference): converge this host"
   find_release || die "no whole runner release in ${RELEASES}: converge this host"
   for d in "$H" "$TC" "$R"; do
-    is_roots "${d%/*}" || die "${d%/*}, or a directory above it, can be changed by others than root: take that away, then start the runner again"
+    is_roots "${d%/*}" || die "${OPEN} can be changed by others than root: give it to root and run chmod go-w on it, then start the runner again"
     if m=$(operators_mount "$d"); then
       die "${m} is a file system of its own, which cannot be put aside: empty it and unmount it for good, then start the runner again"
     fi
