@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed a converge that stops between a new file and the restart it asks for leaving an idle runner on the old definition for one more job: the next converge now compares when each runner started with when its files were installed, through the new `gha-admin restart-idle --outdated`'
+time: '2026-12-24T22:24:17.123456789Z'

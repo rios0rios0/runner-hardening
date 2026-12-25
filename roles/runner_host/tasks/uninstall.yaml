@@ -88,6 +88,20 @@
   loop_control:
     loop_var: '_runner_host_n'
 
+# Only on a GitHub host with places, and not before the drain: until the last
+# job is over it keeps the others out of its place.
+- name: 'Read the places service'
+  ansible.builtin.systemd_service:
+    name: "{{ runner_sbin_prefix }}-places.service"
+  register: '_runner_host_places_service'
+
+- name: 'Stop and disable the places service'
+  ansible.builtin.systemd_service:
+    name: "{{ runner_sbin_prefix }}-places.service"
+    enabled: false
+    state: 'stopped'
+  when: "_runner_host_places_service.status.LoadState | default('not-found') != 'not-found'"
+
 - name: 'Read the timers'
   ansible.builtin.systemd_service:
     name: "{{ runner_sbin_prefix }}-{{ _runner_host_timer }}.timer"
@@ -121,7 +135,9 @@
         _runner_host_systemd_dir ~ '/' ~ runner_sbin_prefix ~ '-reboot.timer',
         '/etc/sysctl.d/99-' ~ runner_sbin_prefix ~ '-rootless.conf',
         '/etc/systemd/user/docker.service.d/10-runner-hardening.conf',
+        _runner_host_systemd_dir ~ '/' ~ runner_sbin_prefix ~ '-places.service',
         _runner_host_state_dir ~ '/rootless',
+        _runner_host_state_dir ~ '/registered',
         '/etc/apt/apt.conf.d/52' ~ runner_sbin_prefix ~ '-unattended',
         '/etc/needrestart/conf.d/90-' ~ runner_sbin_prefix ~ '.conf',
         _runner_host_lib_dir, _runner_host_libexec_dir, _runner_host_etc_dir, _runner_host_cache_dir,

@@ -21,7 +21,7 @@
       - "_numbers | unique | length == _numbers | length"
     fail_msg: >-
       runner_memory_limits maps the number of a runner of this host, from 1 to
-      {{ runner_count_resolved }} (its runner count), to a whole number of MB, 1024 or
+      {{ _most }} (its {{ 'number of places, and then of the place' if _places | int > 0 else 'runner count' }}), to a whole number of MB, 1024 or
       more, each runner once.
       {{ ('No such runner: ' ~ (_unknown | join(', ')) ~ '.') if _unknown | length > 0 else '' }}
       {{ ('No such limit: ' ~ (_unusable | join(', ')) ~ '.') if _unusable | length > 0 else '' }}
@@ -29,10 +29,13 @@
   vars:
     # As strings: a number from -e or a quoted YAML key arrives as one, and
     # 3 and '3' are then the same runner twice.
+    # On a host with places a limit is a place's, for whoever works in it.
+    _places: "{{ runner_places_resolved | default(0) }}"
+    _most: "{{ (_places | int) if _places | int > 0 else (runner_count_resolved | int) }}"
     _numbers: "{{ runner_memory_limits.keys() | map('string') | list }}"
     _unknown: >-
       {%- set out = [] -%}{%- for n in _numbers -%}
-      {%- if n is not match('^[1-9][0-9]*$') or n | int > runner_count_resolved | int -%}{%- set _ = out.append(n) -%}{%- endif -%}
+      {%- if n is not match('^[1-9][0-9]*$') or n | int > _most | int -%}{%- set _ = out.append(n) -%}{%- endif -%}
       {%- endfor -%}{{ out }}
     _unusable: >-
       {%- set out = [] -%}{%- for mb in runner_memory_limits.values() | map('string') -%}

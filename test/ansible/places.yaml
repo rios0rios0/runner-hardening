@@ -1,0 +1,190 @@
+---
+# Proves runner_places: how many runners follow from it, what is refused beside
+# it, and what the places service, the drop-ins and host.env hold with it. The
+# memory policy, the limits and the registrations of a host with places are in
+# policy.yaml and registrations.yaml, beside the cases without. Runs as
+# non-root, offline, on the controller:
+#
+#   ansible-playbook test/ansible/places.yaml
+- name: 'Prove the places and what they refuse'
+  hosts: 'localhost'
+  connection: 'local'
+  gather_facts: false
+  vars:
+    ansible_connection: 'local'
+    ansible_become: false
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    runner_host_dir: "{{ playbook_dir }}/../../roles/runner_host"
+    runner_host_tasks: "{{ runner_host_dir }}/tasks"
+    # expected is [places, runners]; the host has 8 vCPUs and 16 GB, which
+    # makes 7 runners of runner_count: auto.
+    places_cases:
+      - {name: 'no places leave the count as it was', places: 0, expected: [0, 7]}
+      - {name: 'no places leave a given count as it was', places: 0, count: 3, registrations: 2, expected: [0, 3]}
+      - {name: 'an empty answer is no places', places: '', count: 3, expected: [0, 3]}
+      - {name: 'one registration has one runner in each place', places: 2, expected: [2, 2]}
+      - {name: 'two registrations have one runner each in each place', places: 2, registrations: 2, expected: [2, 4]}
+      - {name: 'three registrations share the one place of a small host', places: 1, registrations: 3, expected: [1, 3]}
+      - {name: 'a number that arrives as text counts', places: '3', registrations: 2, expected: [3, 6]}
+      - {name: 'a count that says the same is accepted', places: 2, registrations: 2, count: 4, expected: [2, 4]}
+      - {name: 'a count that says something else is refused', places: 2, registrations: 2, count: 3, refused: 'Remove runner_count for this host'}
+      - {name: 'a count of the places is refused where there are more runners', places: 2, registrations: 2, count: 2, refused: 'which makes 4 runners'}
+      - {name: 'no turn is accepted', places: 2, turn: 0, expected: [2, 2]}
+      - {name: 'a turn that is no number is refused', places: 2, turn: 'soon', refused: "runner_place_turn is a number of seconds"}
+      - {name: 'places that are no number are refused', places: 'two', refused: "Got 'two'"}
+      - {name: 'negative places are refused', places: -1, refused: "Got '-1'"}
+      - {name: 'places with a leading zero are refused', places: '08', refused: "Got '08'"}
+      - {name: 'places on an Azure Pipelines host are refused', places: 2, flavor: 'azure_devops', refused: 'is for GitHub Actions runners'}
+      - {name: 'an Azure Pipelines host without places is as before', places: 0, count: 2, flavor: 'azure_devops', expected: [0, 2]}
+    # What host.env says of the count, the places and the turn until a converge
+    # has installed everything that goes by them. The converge below is for two
+    # places and four runners with a turn of 7.
+    places_now_cases:
+      - name: 'a host that is about to have places counts as before for now'
+        env: "RUNNER_COUNT=\"3\"\nRUNNER_HEAVY_RUNNERS=\"1\"\n"
+        expected: ['RUNNER_COUNT="3"']
+      - name: 'a host whose places change has the old ones for now'
+        env: "RUNNER_COUNT=\"2\"\nRUNNER_PLACES=\"1\"\nRUNNER_PLACE_TURN=\"5\"\n"
+        expected: ['RUNNER_COUNT="2"', 'RUNNER_PLACES="1"', 'RUNNER_PLACE_TURN="5"']
+      - name: 'a host whose places stay gets the same file both times'
+        env: "RUNNER_COUNT=\"4\"\nRUNNER_PLACES=\"2\"\nRUNNER_PLACE_TURN=\"7\"\n"
+        expected: ['RUNNER_COUNT="4"', 'RUNNER_PLACES="2"', 'RUNNER_PLACE_TURN="7"']
+      - name: 'a host that gives its places up has them for now'
+        places: 0
+        env: "RUNNER_COUNT=\"4\"\nRUNNER_PLACES=\"2\"\nRUNNER_PLACE_TURN=\"7\"\n"
+        expected: ['RUNNER_COUNT="4"', 'RUNNER_PLACES="2"', 'RUNNER_PLACE_TURN="7"']
+      - name: 'a host without places gets its new count at once, as ever'
+        places: 0
+        env: "RUNNER_COUNT=\"3\"\n"
+        expected: ['RUNNER_COUNT="4"']
+      - name: 'a new host has no places before their service'
+        env: ''
+        expected: ['RUNNER_COUNT="4"']
+  tasks:
+    - name: 'Load the role constants'
+      ansible.builtin.include_vars:
+        file: "{{ runner_host_dir }}/vars/main.yaml"
+
+    - name: 'Start with no results'
+      ansible.builtin.set_fact:
+        test_results: []
+
+    - name: 'Check each case'
+      ansible.builtin.include_tasks: 'places_case.yaml'
+      loop: "{{ places_cases }}"
+      loop_control:
+        loop_var: 'places_case'
+        label: "{{ places_case.name }}"
+
+    - name: 'Set the facts of a host with two places and two registrations'
+      ansible.builtin.set_fact:
+        runner_flavor: 'github'
+        runner_user_prefix: 'gha'
+        runner_base_dir: '/opt/actions-runner'
+        runner_unit: 'gha-runner'
+        runner_slice: 'gha.slice'
+        runner_sbin_prefix: 'gha'
+        runner_config_dir: '/etc/github-runner'
+        runner_worker_pattern: 'Runner\.Worker'
+        runner_work_policy: 'wipe'
+        runner_heavy_env: {HEAVY: 'yes'}
+        runner_instance_env: {}
+        runner_trust: 'internal'
+        runner_heavy_runners: 1
+        runner_codeql_ram: 'auto'
+        runner_slice_ceiling: 'none'
+        runner_mem_mb: 7936
+        runner_memory_limits: {2: 3072}
+        runner_places_resolved: 2
+        runner_count_resolved: 4
+        runner_instances: [1, 2, 3, 4]
+        runner_place_turn: 7
+        runner_disk_soft_pct: 75
+        runner_disk_hard_pct: 90
+        runner_stale_days: 7
+        runner_drain_timeout: 1800
+        runner_home_keep_extra: []
+        runner_home_seed: {}
+        runner_old_users: []
+
+    - name: 'Check what the scripts read until the converge is done'
+      ansible.builtin.include_tasks: 'places_now_case.yaml'
+      loop: "{{ places_now_cases }}"
+      loop_control:
+        loop_var: 'places_now_case'
+        label: "{{ places_now_case.name }}"
+
+    - name: 'Work out its memory policy'
+      ansible.builtin.include_tasks: "{{ runner_host_tasks }}/policy.yaml"
+
+    - name: 'Make a scratch directory'
+      ansible.builtin.tempfile:
+        state: 'directory'
+        suffix: '-runner-places'
+      register: 'test_scratch'
+
+    - name: 'Render the drop-in of each runner'
+      ansible.builtin.template:
+        src: "{{ runner_host_dir }}/templates/instance.conf.j2"
+        dest: "{{ test_scratch.path }}/instance-{{ _runner_host_n }}"
+        mode: '0600'
+      loop: "{{ runner_instances }}"
+      loop_control:
+        loop_var: '_runner_host_n'
+      vars:
+        _runner_host_uid: "{{ 1000 + _runner_host_n }}"
+
+    - name: 'Render the host configuration and the service'
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ test_scratch.path }}/{{ item.dest }}"
+        mode: '0600'
+      loop:
+        - {src: "{{ runner_host_dir }}/templates/host.env.j2", dest: 'host.env'}
+        - {src: "{{ playbook_dir }}/../../roles/runner_github/templates/gha-places.service.j2", dest: 'service'}
+
+    - name: 'Read back what was rendered'
+      ansible.builtin.slurp:
+        src: "{{ test_scratch.path }}/{{ item }}"
+      loop: ['instance-1', 'instance-2', 'instance-3', 'instance-4', 'host.env', 'service']
+      register: 'test_rendered'
+
+    - name: 'Remove the scratch directory'
+      ansible.builtin.file:
+        path: "{{ test_scratch.path }}"
+        state: 'absent'
+
+    - name: 'Check what was rendered'
+      ansible.builtin.set_fact:
+        test_results: >-
+          {%- set out = [] -%}{%- for check in _checks -%}{%- set _ = out.append(('  ok  ' if check[1] is sameas true else 'FAIL  ')
+          ~ 'rendered: ' ~ check[0]) -%}{%- endfor -%}{{ test_results + out }}
+      vars:
+        _files: "{{ test_rendered.results | map(attribute='content') | map('b64decode') | map('split', '\n') | list }}"
+        _checks:
+          - - 'every runner reads its .env from its own root-owned file'
+            - "{{ 'BindReadOnlyPaths=/etc/runner-hardening/gha1.env:/opt/actions-runner/1/.env' in _files[0]
+                  and 'BindReadOnlyPaths=/etc/runner-hardening/gha4.env:/opt/actions-runner/4/.env' in _files[3] }}"
+          - - 'the runners of a place have the same memory'
+            - "{{ _files[0] | select('match', 'Memory') | list == _files[2] | select('match', 'Memory') | list
+                  and _files[1] | select('match', 'Memory') | list == _files[3] | select('match', 'Memory') | list }}"
+          - - 'a limit of place 2 holds runner 4 as well, and not runner 3'
+            - "{{ 'MemoryMax=3072M' in _files[3] and 'MemoryMax=3072M' not in _files[2] }}"
+          - - 'the heavy environment goes by the place'
+            - "{{ _files | map('select', 'equalto', 'Environment=HEAVY=yes') | map('list') | map('length') | list == [1, 0, 1, 0, 0, 0] }}"
+          - - 'the scripts read the places, the turn and every runner'
+            - "{{ 'RUNNER_PLACES=\"2\"' in _files[4] and 'RUNNER_PLACE_TURN=\"7\"' in _files[4] and 'RUNNER_COUNT=\"4\"' in _files[4] }}"
+          - - 'the service comes back however often it fails'
+            - "{{ 'StartLimitIntervalSec=0' in _files[5] and 'Restart=always' in _files[5] }}"
+          - - 'the service is up before the runners at boot'
+            - "{{ 'Before=gha-runner@1.service gha-runner@2.service gha-runner@3.service gha-runner@4.service' in _files[5] }}"
+
+    - name: 'Report every case'
+      ansible.builtin.debug:
+        msg: "{{ test_results + [(test_results | select('match', '^  ok') | list | length | string) ~ ' passed, ' ~ (test_results | select('match', '^FAIL') | list | length | string) ~ ' failed'] }}"
+
+    - name: 'Fail when any case failed'
+      ansible.builtin.assert:
+        that: "test_results | select('match', '^FAIL') | list | length == 0"
+        fail_msg: "{{ test_results | select('match', '^FAIL') | list }}"
+        quiet: true

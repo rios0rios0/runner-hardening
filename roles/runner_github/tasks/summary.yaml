@@ -9,6 +9,7 @@
     msg: "{{ _runner_github_summary | select | list }}"
   vars:
     _runner_github_heavy: "{{ runner_heavy_runners | int }}"
+    _runner_github_places: "{{ runner_places_resolved | default(0) }}"
     _runner_github_target: >-
       {{ runner_github_org ~ (('/' ~ runner_github_repo) if runner_github_scope == 'repo' else '') }}
     _runner_github_runs_on: "{{ runner_github_labels | replace(',', ', ') }}"
@@ -20,7 +21,8 @@
       - >-
         {{ '' if _runner_github_heavy | int == 0
            else 'every runner also takes the label heavy'
-             if _runner_github_heavy | int >= runner_count_resolved | int
+             if _runner_github_heavy | int >= (_runner_github_places | int or runner_count_resolved | int)
+           else 'the runners in places 1 to ' ~ _runner_github_heavy ~ ' also take the label heavy' if _runner_github_places | int > 0
            else 'runners 1 to ' ~ _runner_github_heavy ~ ' also take the label heavy' }}
       - "use them in a workflow: runs-on: [{{ _runner_github_runs_on }}]"
       - >-

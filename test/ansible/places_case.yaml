@@ -1,0 +1,29 @@
+---
+- name: "Work out the places: {{ places_case.name }}"
+  block:
+    - name: "Check and work out the count: {{ places_case.name }}"
+      ansible.builtin.include_tasks: "{{ runner_host_tasks }}/count.yaml"
+      vars:
+        runner_places: "{{ places_case.places }}"
+        runner_place_turn: "{{ places_case.turn | default(5) }}"
+        runner_count: "{{ places_case.count | default('auto') }}"
+        runner_registration_count: "{{ places_case.registrations | default(1) }}"
+        runner_flavor: "{{ places_case.flavor | default('github') }}"
+        runner_vcpus: 8
+        runner_mem_mb: 15990
+
+    - name: "Compare what was worked out: {{ places_case.name }}"
+      ansible.builtin.set_fact:
+        test_results: "{{ test_results + [('  ok  ' if _passed else 'FAIL  ') ~ places_case.name ~ ('' if _passed else ': ' ~ _why)] }}"
+      vars:
+        _got: "{{ [runner_places_resolved | int, runner_count_resolved | int] }}"
+        _passed: "{{ places_case.refused is not defined and _got == places_case.expected and runner_instances | length == _got[1] }}"
+        _why: "expected {{ places_case.expected | default('a refusal') }}, got {{ _got }}"
+
+  rescue:
+    - name: "Compare the refusal: {{ places_case.name }}"
+      ansible.builtin.set_fact:
+        test_results: "{{ test_results + [('  ok  ' if _passed else 'FAIL  ') ~ places_case.name ~ ('' if _passed else ': got ' ~ _msg)] }}"
+      vars:
+        _msg: "{{ ansible_failed_result.msg | default('') }}"
+        _passed: "{{ places_case.refused is defined and places_case.refused in _msg }}"

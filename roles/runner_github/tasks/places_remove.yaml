@@ -1,0 +1,24 @@
+---
+# What places.yaml installed, on a host that has no places any more. After
+# finish, not before: until its drop-in is rewritten, a unit that starts still
+# mounts its environment file, and would fail without it. A runner that still
+# works on a job from before keeps the mount it has.
+#
+# The hook stays: a runner that registered before this converge still names it,
+# and a job whose hook is gone fails. Without places it ends at once.
+
+- name: 'Look for the environment files of the runners'
+  ansible.builtin.find:
+    paths: '/etc/runner-hardening'
+    patterns: "^{{ runner_user_prefix }}[0-9]+[.]env$"
+    use_regex: true
+  register: '_runner_github_env_files'
+
+- name: 'Remove the files of the places'
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: 'absent'
+  loop: >-
+    {{ [_runner_github_places_unit, '/usr/local/sbin/gha-places', '/run/' ~ runner_unit ~ '/places']
+       + (_runner_github_env_files.files | map(attribute='path') | list) }}
+  notify: 'Reload systemd'

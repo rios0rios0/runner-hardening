@@ -1,0 +1,18 @@
+---
+# Pure: set_fact only, no host access (test/ansible/places.yaml drives it).
+# Input: _runner_host_env_text, the host.env this host has now ('' for none).
+#
+# On a host with places, or about to have them, the number of runners and of
+# places stays as it is until finish: the service, the units and the scripts
+# that go by them come later, after a download and a drain that can fail or take
+# half an hour, and a runner may start at any moment of it. {} where there are
+# none and will be none, which leaves such a host's file as it always was.
+- name: 'Work out what the host configuration keeps for now'
+  ansible.builtin.set_fact:
+    _runner_host_places_now: >-
+      {{ {'places': _places | int,
+          'count': _runner_host_env_text | regex_findall('(?m)^RUNNER_COUNT="([0-9]+)"$') | first | default(runner_count_resolved),
+          'turn': _runner_host_env_text | regex_findall('(?m)^RUNNER_PLACE_TURN="([0-9]+)"$') | first | default(runner_place_turn)}
+         if (_places | int) + (runner_places_resolved | default(0) | int) > 0 else {} }}
+  vars:
+    _places: "{{ _runner_host_env_text | regex_findall('(?m)^RUNNER_PLACES=\"([0-9]+)\"$') | first | default(0) }}"

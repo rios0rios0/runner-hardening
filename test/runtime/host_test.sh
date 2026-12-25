@@ -506,6 +506,28 @@ it_never_follows_a_planted_symlink() {
 }
 it_never_follows_a_planted_symlink
 
+it_removes_an_entry_whatever_its_name() {
+  # given entries that a job named so that half of a name is another path, in
+  # each place whose entries the guard lists
+  local d n out
+  fresh_runner azure_devops RUNNER_WORK_POLICY=lru
+  mkdir -p "$BOX/etc"; put "$BOX/etc/keep"
+  for d in "$H" "$H/.cache" "$TC" "$TC/node" "$R/_work" "$R/_work/_tasks" "$R/_diag"; do
+    for n in $'x\netc' ' a b ' '*' '-rf' $'\n'; do put "$d/$n/$n" 30; done
+  done
+  put "$TC/node/20.0.0/bin/node"
+
+  # when the old ones are evicted, and then the home is reset
+  out=$(cd "$BOX" && guard_probe 'evict_stale_tools; evict_stale_home; evict_stale_work; reset_home' 2>&1)
+
+  # then each of them is gone, and nothing that half of a name says
+  assert_eq "should remove them from the home" "" "$(find "$H" -mindepth 1 ! -name '.*' -print -quit)"
+  assert_eq "should remove them from a tool" "20.0.0" "$(ls -A "$TC/node")"
+  assert_eq "should not take half a name for a path" "yes" "$(exists "$BOX/etc/keep")"
+  assert_contains "should name them on one line of the log" "$out" "\$'node/x\\netc'"
+}
+it_removes_an_entry_whatever_its_name
+
 # steps_probe <work policy> <disk % before> <disk % once <step> ran> <step>
 #   -> the steps the guard took, in order
 steps_probe() {
@@ -994,6 +1016,25 @@ it_tails_only_a_real_diag_log_and_reads_it_as_the_runner() {
 }
 it_tails_only_a_real_diag_log_and_reads_it_as_the_runner
 
+it_never_takes_half_the_name_of_a_log_for_a_file() {
+  # given a log whose name, split at its line break, says that a file beside
+  # whoever runs diagnose is the newest log
+  new_box
+  local secret d out; secret=$(secret_file); d="$BOX/opt/actions-runner/1/_diag"
+  mkdir -p "$d" "$BOX/cwd"
+  cp "$secret" "$BOX/cwd/secret.log"
+  printf 'fixture listener log line\n' > "$d/"$'x\n9999999999 secret.log'
+
+  # when diagnose shows the newest one
+  out=$(cd "$BOX/cwd" && admin_probe 'load_host_env; diag_tail 1' 2>&1)
+
+  # then it is that log, with its whole name on one line
+  assert_not_contains "should not read the other file as root" "$out" "$SECRET"
+  assert_contains "should show the log itself" "$out" "fixture listener log line"
+  assert_contains "should print its name on one line" "$out" "tail of \$'x\\n9999999999 secret.log'"
+}
+it_never_takes_half_the_name_of_a_log_for_a_file
+
 echo
 echo "verify"
 
@@ -1134,6 +1175,27 @@ it_prints_nothing_when_no_runner_needed_restarting() {
   assert_contains "should say on stderr why a runner was left alone" "$err" "runner 1: running a job"
 }
 it_prints_nothing_when_no_runner_needed_restarting
+
+it_restarts_the_idle_runners_that_a_stopped_converge_left() {
+  # given runners that listen since before a new host.env (1), since before their
+  # own drop-in (2) and after both (3), one of the first kind that has a job (4),
+  # and one of which systemd does not say since when (5)
+  local n out; new_box
+  for n in 1 2 3 4 5; do unit_state "gha-runner@${n}.service" active running; done
+  set_busy gha4
+  since() { echo "$2" > "$BOX/state/props/gha-runner@$1.service.InactiveExitTimestamp"; }
+  since 1 'Thu 2020-01-02 00:00:00.000000 UTC'; since 4 'Thu 2020-01-02 00:00:00.000000 UTC'; since 5 'n/a'
+  read -rt 0.05 <> <(:); since 2 "$(systemd_now)"; since 3 "$(systemd_now)"; read -rt 0.05 <> <(:)
+  mkdir -p "$BOX/systemd/gha-runner@2.service.d"; : > "$BOX/systemd/gha-runner@2.service.d/10-instance.conf"
+
+  # when a converge asks for those that are older than what is installed
+  out=$(admin_probe 'outdated() { [[ "$*" == */* ]] || return 1; local a=() f; for f in "$@"; do [[ "$f" == /usr/local/* || "$f" == /etc/* ]] || a+=("$f"); done; real_outdated "${a[@]}"; }
+    eval "$(sed -n "/^outdated() {/,/^}/p" "${HOST_FILES}/lib.sh" | sed "1s/^/real_/")"; main restart-idle --outdated' 2>/dev/null)
+
+  # then it restarts these, and nothing on a host where all are up to date
+  assert_eq "should restart what is older, unless it works" $'restarted 1\nrestarted 2' "$out"
+}
+it_restarts_the_idle_runners_that_a_stopped_converge_left
 
 echo
 echo "drain"

@@ -34,6 +34,15 @@
 # Pure, and the same count prepare resolves again later: the memory limits and
 # the further registrations name runners by number, and one the host will not
 # have must stop the converge before anything changes, the stored PAT included.
+# With runner_places it follows from the number of registrations.
+- name: 'Count the registrations'
+  ansible.builtin.set_fact:
+    runner_registration_count: >-
+      {{ 1 + (runner_github_more_registrations | length
+              if runner_github_more_registrations is sequence and runner_github_more_registrations is not string
+                 and runner_github_more_registrations is not mapping
+              else 0) }}
+
 - name: 'Work out the runner count early'
   ansible.builtin.include_role:
     name: 'rios0rios0.runner_hardening.runner_host'
@@ -46,6 +55,10 @@
 
 - name: 'Check the further registrations'
   ansible.builtin.import_tasks: 'registrations.yaml'
+
+- name: 'Check that the places hide no settings of your own'
+  ansible.builtin.include_tasks: 'operator_env.yaml'
+  when: "runner_places_resolved | int > 0"
 
 - name: 'Check and store the admin PAT'
   ansible.builtin.import_tasks: 'credentials.yaml'
@@ -70,6 +83,15 @@
 # is what starts the drained runners again.
 - name: 'Install the GitHub parts, putting back every drained runner if a step fails'
   block:
+    # Before the helpers: gha-reset unpacks it.
+    - name: 'Fetch the runner release'
+      ansible.builtin.import_tasks: 'release.yaml'
+
+    # Before the helpers that ask for the records, and before config.yaml
+    # replaces the stored answers they come from.
+    - name: 'Record whom the runners work for'
+      ansible.builtin.import_tasks: 'worked_for.yaml'
+
     - name: 'Install the JIT helpers, the one-job wrapper and the hooks'
       ansible.builtin.import_tasks: 'helpers.yaml'
 
@@ -78,6 +100,17 @@
 
     - name: 'Install the runner trees'
       ansible.builtin.import_tasks: 'trees.yaml'
+
+    # Before the smaller number is written: the service counts only the runners
+    # up to it, and a job of one above it would work beside another in its place.
+    - name: 'Retire the runners that fewer places leave over'
+      ansible.builtin.include_role:
+        name: 'rios0rios0.runner_hardening.runner_host'
+        tasks_from: 'retire'
+      when: "runner_places_resolved | int > 0"
+
+    - name: 'Set up the places'
+      ansible.builtin.import_tasks: 'places.yaml'
 
     - name: 'Finish the host'
       ansible.builtin.include_role:
@@ -104,12 +137,17 @@
              else 'could NOT be put back: run ' ~ _runner_github_admin ~ ' undrain ' ~ (_runner_github_drained | join(' ')) }}
           {%- endif %}
 
+- name: 'Remove what only a host with places has'
+  ansible.builtin.import_tasks: 'places_remove.yaml'
+  when: "runner_places_resolved | int == 0"
+
 # GitHub needs no de-registration of surplus runners here: a JIT registration
 # dies with its unit, and gha-jitreap deletes it when the unit stops.
 - name: 'Retire the runners above the count'
   ansible.builtin.include_role:
     name: 'rios0rios0.runner_hardening.runner_host'
     tasks_from: 'retire'
+  when: "runner_places_resolved | int == 0"
 
 # It moved to the root-owned wrapper directory, where a job cannot edit the
 # script that runs its successor. Removed only now: until finish rewrote the

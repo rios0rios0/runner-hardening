@@ -12,9 +12,12 @@
 # and _runner_github_main_runners, the runners no entry names.
 # Inputs: runner_github_more_registrations, runner_github_scope,
 # runner_github_org, runner_github_repo, runner_github_labels, runner_github_pat,
-# runner_count_resolved, and from validate.yaml _runner_github_stored_main (the
+# runner_count_resolved, runner_places_resolved, and from validate.yaml _runner_github_stored_main (the
 # main registration this host stores, named as below; '' for none) and
 # _runner_github_stored_more (whether it stores further ones).
+#
+# With places nobody chooses the runners: the main registration has runners 1 to
+# P, the first entry the next P, and so on, so each has one in every place.
 #
 # Each answer is checked with the main registration's own patterns: the env
 # file is sourced by root scripts, so a value that could close its quotes or
@@ -32,12 +35,14 @@
     fail_msg: >-
       runner_github_more_registrations must be a list of entries, each with at least
       org and runners, such as [{org: 'second-org', runners: [5]}]; [] for none.
+      On a host with runner_places an entry has no runners.
     quiet: true
 
 - name: 'Copy the further registrations without their PATs'
   ansible.builtin.set_fact:
     _runner_github_more_entries: >-
       {%- set out = [] -%}
+      {%- set _places = runner_places_resolved | default(0) | int -%}
       {%- for r in runner_github_more_registrations -%}
       {%-   set pat = r.pat | default('', true) | string | trim -%}
       {%-   set _ = out.append({
@@ -48,7 +53,8 @@
              'repo': r.repo | default(''),
              'group_id': r.group_id | default(1),
              'labels': r.labels | default(runner_github_labels),
-             'runners': r.runners | default([]),
+             'runners': range(_places * loop.index + 1, _places * (loop.index + 1) + 1) | list if _places > 0
+                        else r.runners | default([]),
              'pat_given': pat | length > 0,
              'pat_ok': pat is match('^\S+$')}) -%}
       {%- endfor -%}
@@ -65,6 +71,19 @@
   loop: "{{ _runner_github_more_entries }}"
   loop_control:
     label: "{{ item.index + 1 }}"
+
+- name: 'Check that no further registration of a host with places names runners'
+  ansible.builtin.assert:
+    that: "'runners' not in item['keys']"
+    fail_msg: >-
+      runner_github_more_registrations entry {{ item.index + 1 }} gives runners, and this
+      host has runner_places: every registration then has one runner in each place.
+      Remove runners from the entry, or runner_places from the host.
+    quiet: true
+  loop: "{{ _runner_github_more_entries }}"
+  loop_control:
+    label: "{{ item.index + 1 }}"
+  when: "runner_places_resolved | default(0) | int > 0"
 
 - name: 'Check the organisation of each further registration'
   ansible.builtin.assert:

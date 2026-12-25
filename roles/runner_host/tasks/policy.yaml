@@ -2,7 +2,13 @@
 # Pure: set_fact only, no host access, so test/ansible/policy.yaml can prove it
 # against the installer's own numbers for every input. Inputs:
 # runner_count_resolved, runner_mem_mb, runner_heavy_runners,
-# runner_codeql_ram, runner_slice_ceiling and runner_memory_limits.
+# runner_codeql_ram, runner_slice_ceiling, runner_memory_limits and
+# runner_places_resolved.
+#
+# On a host with places everything below is worked out for the places, not for
+# the runners: only one runner of a place works at a time, so each gets what its
+# place gets, and a runner number in the answers is the number of a place. The
+# last task hands the numbers of each place to every runner in it.
 #
 # Per-runner ceilings are generous on purpose (a lone job should get the whole
 # machine). That means the ceilings SUM to more than the box has. The aggregate
@@ -17,7 +23,10 @@
 
 - name: 'Read the policy inputs the way the installer reads them'
   ansible.builtin.set_fact:
-    _runner_host_rp_count: "{{ runner_count_resolved | int }}"
+    _runner_host_rp_count: "{{ (runner_places_resolved | int) if runner_places_resolved | default(0) | int > 0 else (runner_count_resolved | int) }}"
+    # The runners of the other registrations, which wait or rest while one works.
+    _runner_host_rp_waiting: >-
+      {{ (runner_count_resolved | int) - (runner_places_resolved | int) if runner_places_resolved | default(0) | int > 0 else 0 }}
     _runner_host_rp_mem: "{{ runner_mem_mb | int }}"
     # ${GHA_HEAVY_RUNNERS:-1}; anything that is not a number counts as none.
     _runner_host_rp_heavy: "{{ (_heavy | int) if _heavy is match('^[0-9]+$') else 0 }}"
@@ -35,8 +44,10 @@
 
 - name: 'Work out what the runners may share once the reserve is set aside'
   ansible.builtin.set_fact:
-    # OS + one rootless daemon each.
-    _runner_host_rp_free: "{{ (_runner_host_rp_mem | int) - (1024 + 200 * (_runner_host_rp_count | int)) }}"
+    # OS + one rootless daemon each. One without a job to serve needs less: about
+    # 60 MB at rest, and its listener or a waiting job a little beside it.
+    _runner_host_rp_free: >-
+      {{ (_runner_host_rp_mem | int) - (1024 + 200 * (_runner_host_rp_count | int) + 100 * (_runner_host_rp_waiting | int)) }}
 
 - name: 'Work out the fair share and the unlifted ceiling'
   ansible.builtin.set_fact:
@@ -145,3 +156,16 @@
       {%-   set ns.mb = ns.mb + (runner_rp_fair | int) - limit -%}
       {%- endfor -%}
       {{ ns.mb }}
+
+# The lists are read by runner number (instance.conf.j2, user-slice.conf.j2,
+# lowered.yaml, summary.yaml). Runner n is in place ((n - 1) % places) + 1, so
+# the numbers of the places, repeated once for each registration, are those of
+# the runners.
+- name: 'Give every runner of a place what the place gets'
+  ansible.builtin.set_fact:
+    runner_rp_ceilings: "{{ runner_rp_ceilings * (_registrations | int) }}"
+    runner_rp_fairs: "{{ runner_rp_fairs * (_registrations | int) }}"
+    runner_rp_codeqls: "{{ runner_rp_codeqls * (_registrations | int) }}"
+  vars:
+    _registrations: "{{ (runner_count_resolved | int) // (runner_places_resolved | int) }}"
+  when: "runner_places_resolved | default(0) | int > 0"

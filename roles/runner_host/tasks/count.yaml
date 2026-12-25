@@ -1,7 +1,13 @@
 ---
-# Pure: set_fact only, no host access (test/ansible/policy.yaml drives it).
-# Inputs: runner_count, runner_vcpus, runner_mem_mb.
+# Pure: set_fact and assert only, no host access (test/ansible/policy.yaml and
+# test/ansible/places.yaml drive it). Inputs: runner_count, runner_vcpus,
+# runner_mem_mb, and what places.yaml reads.
 #
+# With places the count is not an answer: each registration has one runner in
+# each place.
+- name: 'Work out the places'
+  ansible.builtin.import_tasks: 'places.yaml'
+
 # runner_count: auto is the installer's GHA_COUNT=auto: the smaller of the vCPU
 # count and what the RAM holds once ~1500 MB is reserved for the OS and the
 # rootless daemons, at 2000 MB per job, and never below 1. Bash's $(( ))
@@ -15,7 +21,8 @@
 - name: 'Work out the runner count'
   ansible.builtin.set_fact:
     runner_count_resolved: >-
-      {{ ([1, [runner_vcpus | int, _runner_host_count_by_mem | int] | min] | max)
+      {{ ((runner_places_resolved | int) * (runner_registration_count | default(1) | int)) if runner_places_resolved | int > 0
+         else ([1, [runner_vcpus | int, _runner_host_count_by_mem | int] | min] | max)
          if (runner_count | string | trim) == 'auto' else (runner_count | int) }}
 
 - name: 'List the runner instances'

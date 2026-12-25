@@ -56,7 +56,15 @@
       - {name: 'a share that grows stops at its runner ceiling', mem: 11955, count: 2, heavy: 1, codeql: 'off', slice: 'none', limits: {2: 1024}, fair: 5265, ceiling: 8951, aggregate: 10731, sysmin: 768, codeql_ram: '', ceilings: [8951, 1024], fairs: [8951, 1024], codeqls: ['', '']}
       - {name: 'a codeql budget set by hand is cut by a limit', mem: 7936, count: 3, heavy: 1, codeql: 3000, slice: 'none', limits: {3: 1024}, fair: 2104, ceiling: 5365, aggregate: 6612, sysmin: 512, codeql_ram: '3000', ceilings: [5365, 5365, 1024], fairs: [2644, 2644, 1024], codeqls: ['3000', '3000', '1024']}
     # A case with refused must be refused with a message holding it.
+      # With places the numbers are a place's, and every runner of it has them:
+      # the runners of the other registrations only cost 100 MB each.
+      - {name: 'two places with one registration are two runners', mem: 7936, places: 2, count: 2, heavy: 1, codeql: 'auto', slice: 'none', fair: 3256, ceiling: 5535, aggregate: 6712, sysmin: 512, codeql_ram: '5535', ceilings: [5535, 5535]}
+      - {name: 'two places with two registrations', mem: 7936, places: 2, count: 4, heavy: 1, codeql: 'auto', slice: 'none', fair: 3156, ceiling: 5365, aggregate: 6712, sysmin: 512, codeql_ram: '5365', ceilings: [5365, 5365, 5365, 5365]}
+      - {name: 'a heavy place lifts the runner of each registration in it', mem: 7936, places: 2, count: 4, heavy: 1, codeql: 'off', slice: 'heavy', fair: 3156, ceiling: 5365, aggregate: 6712, sysmin: 512, codeql_ram: '', ceilings: [6712, 5365, 6712, 5365]}
+      - {name: 'a limited place limits the runner of each registration in it', mem: 7936, places: 2, count: 4, heavy: 1, codeql: 'auto', slice: 'none', limits: {2: 3072}, fair: 3156, ceiling: 5365, aggregate: 6712, sysmin: 512, codeql_ram: '5365', ceilings: [5365, 3072, 5365, 3072], fairs: [3240, 3072, 3240, 3072], codeqls: ['5365', '3072', '5365', '3072']}
     limits_cases:
+      - {name: 'a limit names a place, and is accepted up to their number', places: 2, limits: {2: 3072}}
+      - {name: 'the number of a runner above the places is refused', places: 2, limits: {3: 3072}, refused: 'No such runner: 3.'}
       - {name: 'no limit is accepted', limits: {}}
       - {name: 'limits within the count are accepted, as numbers or strings', limits: {1: 1024, '3': '3072'}}
       - {name: 'a runner above the count is refused', limits: {4: 3072}, refused: 'No such runner: 4.'}

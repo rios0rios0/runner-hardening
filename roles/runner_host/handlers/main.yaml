@@ -7,6 +7,17 @@
   ansible.builtin.systemd_service:
     daemon_reload: true
 
+# Before the runners, so what they ask when they start again is the new one. It
+# finds the running jobs again by itself: a restart takes no place from anybody.
+- name: 'Restart the places service'
+  ansible.builtin.systemd_service:
+    name: "{{ runner_sbin_prefix }}-places.service"
+    state: 'restarted'
+  when:
+    - "runner_places_resolved | default(0) | int > 0"
+    # Nothing to restart yet, on a first converge in check mode.
+    - "not ansible_check_mode"
+
 # An ephemeral unit restarts after every job anyway, so a busy runner picks up
 # the new definition on its own once its job ends, and an idle one is
 # restarted now: a configuration change never waits on a drain or kills a job.

@@ -1,0 +1,42 @@
+---
+# With places, a root-owned file is mounted over each runner tree's .env, and
+# whatever an operator put into that file would silently stop counting. Refused
+# before anything changes, with where it belongs. Asked as the runner's user,
+# and only whether there is such a line: a job can write the file, and point it
+# at another one.
+
+# 0 only when there is one: a runner that is not there yet, or has no .env,
+# makes runuser or grep fail, which is an answer too.
+- name: 'Look for settings of your own in the runners .env'
+  ansible.builtin.command:
+    argv:
+      - 'runuser'
+      - '-u'
+      - "{{ runner_user_prefix }}{{ item }}"
+      - '--'
+      - 'timeout'
+      - '10'
+      - 'grep'
+      - '-Eqv'
+      - '^(DOCKER_HOST|XDG_RUNTIME_DIR|DOCKER_BUILDKIT|ACTIONS_RUNNER_HOOK_JOB_STARTED)=|^[[:space:]]*$'
+      - "{{ runner_base_dir }}/{{ item }}/.env"
+  register: '_runner_github_operator_env'
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  loop: "{{ runner_instances }}"
+
+- name: 'Refuse to hide settings of your own'
+  ansible.builtin.assert:
+    that: "_theirs | length == 0"
+    fail_msg: >-
+      The .env of runner(s) {{ _theirs | join(', ') }} in {{ runner_base_dir }}/<n>/ holds more than this
+      role writes there. With runner_places the runners read a root-owned file in
+      its place, so those lines would stop counting without a word. Move what you
+      need to a drop-in of your own, such as
+      /etc/systemd/system/{{ runner_unit }}@.service.d/50-env.conf with [Service] and
+      Environment=NAME=value, which every job sees, delete the lines from .env, and
+      converge again.
+    quiet: true
+  vars:
+    _theirs: "{{ _runner_github_operator_env.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | list }}"

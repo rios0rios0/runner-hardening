@@ -18,7 +18,9 @@ set -uo pipefail
 
 # To the journal under this script's own name, and to whoever ran it by hand.
 # vendor_janitor logs through this too.
-log() { logger -t "${0##*/}" -- "$*"; echo "${0##*/}: $*"; }
+# Through stdin: a line may name an organisation, and every job on the box could
+# read it from the logger's arguments.
+log() { logger -t "${0##*/}" <<<"$*"; echo "${0##*/}: $*"; }
 
 # Measured where the rootless data roots are, each in its runner's $HOME: that
 # is the filesystem every prune below frees.

@@ -45,12 +45,114 @@ runner_labels() {
   printf '%s\n' "$list"
 }
 
+# ===========================================================================
+# PLACES (lib.sh) - on a host with runner_places, a runner whose place is taken
+# registers nowhere. Its unit still comes up and rests in ExecStart
+# (gha-run-ephemeral): a job may take hours, and ExecStartPre has 15 minutes.
+#
+# No lock is needed between this and the places service, only an order. The
+# service writes that the door is closed, and then reads the registrations it
+# must delete. This registers, writes the id, and then reads the door again.
+# Whichever comes second sees the other.
+# ===========================================================================
+
+# rest <n> - ends this start without a registration
+rest() {
+  mark_resting "$1"
+  rm -f "$(run_dir)/${1}.jit"
+  echo "${0##*/}: place $(place_of "$1") is not free - runner ${1} rests until it is free"
+  exit 0
+}
+
+# The most a start waits for the service to see that this runner's own last job
+# is over. The service asks systemd each second, and a unit in this step is past
+# that job, so more than this means that systemd does not answer it.
+OWN_LIMIT=60
+
+# await_turn <n> -> 0 when runner n may register, 1 when it must rest: its
+# place is taken, or still its own last job's after OWN_LIMIT. Resting is safe
+# there: it registers nowhere, and gha-run-ephemeral ends it within seconds,
+# which is one more end of a cycle for the service to see.
+# Waits for as long as the service has yet to see that n's own last job is
+# over, a second or two, and then for the turn: the runner that has just worked
+# lets the others of its place register first, or it would be back in its queue
+# at nearly the same moment and one of the two jobs would sit in the hook.
+await_turn() {
+  local n="$1" p waited=0
+  places_on || return 0
+  p=$(place_of "$n")
+  while places_alive; do
+    read_place "$p"
+    if [[ "$PL_DOOR" == "closed" ]]; then
+      [[ "$PL_HOLDER" == "$n" ]] && (( waited < OWN_LIMIT )) || return 1
+      waited=$(( waited + 1 ))
+    elif [[ "$PL_LAST" != "$n" ]] || (( UPTIME >= PL_UNTIL )); then
+      return 0
+    fi
+    sleep 1
+  done
+  return 0
+}
+
+# unique_epoch <n> -> EPOCH, the seconds since 1970 this registration's name
+# ends in, never the one of the runner's last: GitHub refuses a name that
+# exists, and a place can close and open within a second. Still an epoch, so
+# everything that reads the age of a registration from its name still can. A
+# last one that is minutes ahead only says that the clock was set back.
+unique_epoch() {
+  local f last=0
+  f="$(run_dir)/${1}.minted"
+  EPOCH=$(date +%s)
+  if [[ -s "$f" ]]; then last="$(< "$f")"; fi
+  if [[ "$last" =~ ^[0-9]{9,}$ ]] && (( last >= EPOCH && last < EPOCH + 60 )); then EPOCH=$(( last + 1 )); fi
+  (umask 077; printf '%s\n' "$EPOCH" > "$f")
+}
+
+# load_registration <n> -> REG, the further registration runner n is given to
+# ("" for the main one), and that registration's GHA_* answers and PAT
+load_registration() {
+  local n="$1"
+  REG=$(gh_registration_of "$n") \
+    || die "runner ${n} is given to no registration: neither $(gh_registrations_dir)/main nor any .env there names it. Converge this host"
+  if [[ -n "$REG" ]]; then
+    gh_load "$REG" || die "runner ${n} is given to the registration ${REG}, which has no complete configuration at $(gh_registrations_dir)/${REG}.env"
+    # Never the main PAT instead: it is another organisation's.
+    [[ -n "$GHA_PAT" ]] || die "no admin PAT for the registration ${GHA_WHERE} (runner ${n}): ${GHA_PAT_FILE} is missing or empty"
+  else
+    gh_load || die "cannot read ${RUNNER_CONFIG_DIR}/env"
+    [[ -n "$GHA_PAT" ]] || die "no admin PAT at ${GHA_PAT_FILE}"
+  fi
+}
+
+# run_reset <n> - empties runner n for the registration it is given to, which
+# gha-reset looks up for itself: an argument would show it to every job on the
+# host (gh_address in vendor.sh). Its output is the unit's journal.
+run_reset() { /usr/local/sbin/gha-reset "$1"; }
+
+# keep_env_a_file <n> - with places, a root-owned file is mounted over the
+# tree's .env (instance.conf.j2). A job could leave a directory there, and the
+# mount, and with it the unit, would fail from then on. As the runner's user.
+keep_env_a_file() {
+  local f; f="$(runner_dir "$1")/.env"
+  places_on || return 0
+  if [[ ! -f "$f" || -L "$f" ]]; then
+    # shellcheck disable=SC2016  # the inner sh expands its own argument
+    as_runner "$1" sh -c 'rm -rf -- "$1" && : > "$1"' _ "$f" || true
+  fi
+}
+
 main() {
-  local n="${1:-}" reg u url labels body resp jit f
+  local n="${1:-}" u labels body resp jit f key place
   [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "usage: ${0##*/} <runner-number>"
   load_host_env || die "cannot read ${RUNNER_HOST_ENV:-/etc/runner-hardening/host.env}"
   load_vendor
   has_hook gh_load || die "no GitHub hooks beside lib.sh (vendor.sh)"
+
+  ensure_run_dir
+  # Asked before the backoff: a runner that rests has nothing to wait for. And
+  # one whose disk guard already found the place taken rests whatever the place
+  # is by now, because the guard did nothing for this start.
+  if runner_rests "$n" || place_taken "$n"; then rest "$n"; fi
 
   # Wait before minting only if the last cycles ran no job; see RESTART BACKOFF
   # in lib.sh. Waiting here, before any registration exists, also means a
@@ -58,17 +160,25 @@ main() {
   wait_out_backoff "$(run_dir)/${n}.fails"
 
   # Looked up only now: the wait can last minutes, and a converge or a rotation
-  # meanwhile may have moved this runner or replaced its PAT.
-  reg=$(gh_registration_of "$n") \
-    || die "runner ${n} is given to no registration: neither $(gh_registrations_dir)/main nor any .env there names it. Converge this host"
-  if [[ -n "$reg" ]]; then
-    gh_load "$reg" || die "runner ${n} is given to the registration ${reg}, which has no complete configuration at $(gh_registrations_dir)/${reg}.env"
-    # Never the main PAT instead: it is another organisation's.
-    [[ -n "$GHA_PAT" ]] || die "no admin PAT for the registration ${GHA_WHERE} (runner ${n}): ${GHA_PAT_FILE} is missing or empty"
-  else
-    gh_load || die "cannot read ${RUNNER_CONFIG_DIR}/env"
-    [[ -n "$GHA_PAT" ]] || die "no admin PAT at ${GHA_PAT_FILE}"
-  fi
+  # meanwhile may have moved this runner or replaced its PAT. Again after a
+  # reset and a turn, which take their time too.
+  while :; do
+    load_registration "$n"
+    # Whatever the last registration's jobs left on this runner - package
+    # caches, images, a credential in a home - must not reach another one's.
+    # Without a record nobody knows whose it is, so that empties it as well.
+    key=$(gh_registration_key)
+    if [[ "$(gh_worked_for "$n")" != "$key" ]]; then
+      echo "${0##*/}: runner ${n} last worked for another registration - emptying it before it registers at ${GHA_WHERE}"
+      run_reset "$n" \
+        || die "runner ${n} could not be emptied, so it does not register. Whatever is missing for it, a converge puts back"
+      continue
+    fi
+    await_turn "$n" || rest "$n"
+    load_registration "$n"
+    if [[ "$(gh_registration_key)" == "$key" ]]; then break; fi
+  done
+  keep_env_a_file "$n"
 
   u=$(runner_user "$n")
 
@@ -76,37 +186,38 @@ main() {
   # through /proc/<pid>/cmdline, and this runs on every runner start, with the
   # unprivileged runner users already on the box. `-H @file` reads it from a
   # file mktemp creates 0600; see gh_api in vendor.sh for why not `-K -`.
-  # A global, not a local: the EXIT trap fires after main has returned.
-  AUTH=$(mktemp)
-  trap 'rm -f "$AUTH"' EXIT
+  # The address and the body, which name the organisation or may, stay off the
+  # command line too: see gh_address.
+  # Globals, not locals: the EXIT trap fires after main has returned.
+  AUTH=$(mktemp); ADDRESS=$(mktemp)
+  trap 'rm -f "$AUTH" "$ADDRESS"' EXIT
   printf 'Authorization: Bearer %s\n' "$GHA_PAT" > "$AUTH"
-
-  if [[ "$GHA_SCOPE" == "org" ]]; then
-    url="https://api.github.com/orgs/${GHA_ORG}/actions/runners/generate-jitconfig"
-  else
-    url="https://api.github.com/repos/${GHA_ORG}/${GHA_REPO}/actions/runners/generate-jitconfig"
-  fi
+  gh_address "$ADDRESS" "$(gh_runners_path)/generate-jitconfig" \
+    || die "no address to register runner ${n} at: check the scope, organisation and repository in ${RUNNER_CONFIG_DIR}"
 
   # An env file written before heavy runners existed has no GHA_HEAVY_RUNNERS;
   # the installer's default for it is 1, so that is what an absent value means.
-  labels=$(runner_labels "$n" "$GHA_LABELS" "${GHA_HEAVY_RUNNERS:-1}")
+  # With places it counts places, so that no two heavy jobs share the host,
+  # whichever organisations sent them.
+  place="$n"
+  if places_on; then place=$(place_of "$n"); fi
+  labels=$(runner_labels "$place" "$GHA_LABELS" "${GHA_HEAVY_RUNNERS:-1}")
 
-  body=$(jq -nc \
-    --arg n "${RUNNER_NAME_PREFIX}-${n}-$(date +%s)" \
+  unique_epoch "$n"
+  body=$(jq -Rc \
+    --arg n "${RUNNER_NAME_PREFIX}-${n}-${EPOCH}" \
     --argjson g "$GHA_GROUP_ID" \
-    --argjson l "$(jq -Rc 'split(",")' <<<"$labels")" \
-    '{name:$n, runner_group_id:$g, labels:$l, work_folder:"_work"}')
+    '{name:$n, runner_group_id:$g, labels:split(","), work_folder:"_work"}' <<<"$labels")
 
-  resp=$(curl -fsS -X POST "$url" \
+  resp=$(curl --config "$ADDRESS" -fsS --max-time 60 -X POST \
     -H @"$AUTH" \
     -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" \
-    -d "$body") || { echo "${0##*/}: API request failed" >&2; exit 1; }
+    -d @- <<<"$body") || { echo "${0##*/}: API request failed" >&2; exit 1; }
 
   jit=$(jq -er '.encoded_jit_config' <<<"$resp") || {
     echo "${0##*/}: $(jq -r '.message // "no jit config returned"' <<<"$resp")" >&2; exit 1; }
 
-  ensure_run_dir
   f="$(run_dir)/${n}.jit"
   (umask 077; printf '%s' "$jit" > "$f")
   chown "root:${u}" "$f"
@@ -119,10 +230,15 @@ main() {
   # the id means nothing, or another runner, there. The place goes first, and
   # without it no id is kept, so an id never stands beside the wrong place.
   rm -f "$(run_dir)/${n}.id"
-  if (umask 077; printf '%s\n' "$reg" > "$(run_dir)/${n}.reg") 2>/dev/null; then
+  if (umask 077; printf '%s\n' "$REG" > "$(run_dir)/${n}.reg") 2>/dev/null; then
     jq -er '.runner.id' <<<"$resp" > "$(run_dir)/${n}.id" 2>/dev/null || true
     chmod 0600 "$(run_dir)/${n}.id" 2>/dev/null || true
   fi
+
+  # The second half of the order above: somebody else of this place may have
+  # been given a job while GitHub answered. The service, or gha-jitreap when
+  # this unit stops, deletes the registration that no listener will ever use.
+  if place_taken "$n"; then rest "$n"; fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

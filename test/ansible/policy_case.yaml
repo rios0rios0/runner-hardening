@@ -3,6 +3,7 @@
   ansible.builtin.include_tasks: "{{ runner_host_tasks }}/policy.yaml"
   vars:
     runner_count_resolved: "{{ policy_case.count }}"
+    runner_places_resolved: "{{ policy_case.places | default(0) }}"
     runner_mem_mb: "{{ policy_case.mem }}"
     runner_heavy_runners: "{{ policy_case.heavy | default(none) }}"
     runner_codeql_ram: "{{ policy_case.codeql | default(none) }}"

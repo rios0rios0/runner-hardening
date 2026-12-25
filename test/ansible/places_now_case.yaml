@@ -1,0 +1,19 @@
+---
+# A fact, as count.yaml leaves it; the last case has the two places again that
+# the rest of places.yaml is about.
+- name: "Set the places of the converge: {{ places_now_case.name }}"
+  ansible.builtin.set_fact:
+    runner_places_resolved: "{{ places_now_case.places | default(2) }}"
+
+- name: "Work out what stays for now: {{ places_now_case.name }}"
+  ansible.builtin.include_tasks: "{{ runner_host_tasks }}/places_now.yaml"
+  vars:
+    _runner_host_env_text: "{{ places_now_case.env }}"
+
+- name: "Compare what the first host.env says: {{ places_now_case.name }}"
+  ansible.builtin.set_fact:
+    test_results: "{{ test_results + [('  ok  ' if _got == places_now_case.expected else 'FAIL  ') ~ places_now_case.name ~ ('' if _got == places_now_case.expected else ': got ' ~ _got)] }}"
+  vars:
+    _runner_host_env_kept: "{{ _runner_host_places_now }}"
+    _lines: "{{ lookup('ansible.builtin.template', runner_host_dir ~ '/templates/host.env.j2') | split('\n') }}"
+    _got: "{{ _lines | select('match', 'RUNNER_(COUNT|PLACE)') | list }}"

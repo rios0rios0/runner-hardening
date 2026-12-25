@@ -24,14 +24,30 @@ set -euo pipefail
 cleanup() {
   # The registration is spent: nothing after the job needs it in its environment.
   unset ACTIONS_RUNNER_INPUT_JITCONFIG
-  docker ps -aq       2>/dev/null | xargs -r docker rm -f          >/dev/null 2>&1 || true
-  docker volume ls -q 2>/dev/null | xargs -r docker volume rm -f   >/dev/null 2>&1 || true
+  # Bounded: a Docker daemon that hangs would otherwise keep this unit, and on
+  # a host with places everybody else of its place, waiting for ever.
+  timeout 120 docker ps -aq       2>/dev/null | timeout 120 xargs -r docker rm -f          >/dev/null 2>&1 || true
+  timeout 120 docker volume ls -q 2>/dev/null | timeout 120 xargs -r docker volume rm -f   >/dev/null 2>&1 || true
   if runner_trusted; then
-    docker image prune -f                                          >/dev/null 2>&1 || true
+    timeout 120 docker image prune -f                                          >/dev/null 2>&1 || true
   else
-    docker system prune -af --volumes                              >/dev/null 2>&1 || true
+    timeout 600 docker system prune -af --volumes                              >/dev/null 2>&1 || true
   fi
   rm -rf "${RUNNER_DIR}/_work"
+}
+
+# sit_out <n> - this start registered nowhere because the runner's place is
+# taken (PLACES in lib.sh). The unit stays up, so a runner that is stopped is
+# one that a person stopped, and nothing has to remember to start this one
+# again. The places service restarts it the moment the place opens; ending here
+# is for when that service is down, or missed it.
+sit_out() {
+  while :; do
+    sleep 5
+    places_alive || return 0
+    read_own_place "$1"
+    [[ "$OWN_PLACE" == "taken" ]] || return 0
+  done
 }
 
 main() {
@@ -39,6 +55,7 @@ main() {
   [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "usage: ${0##*/} <runner-number>"
   load_host_env || die "cannot read ${RUNNER_HOST_ENV:-/etc/runner-hardening/host.env}"
   # A global: cleanup runs from the EXIT trap, after main has returned.
+  if runner_rests "$n"; then sit_out "$n"; exit 0; fi
   RUNNER_DIR=$(runner_dir "$n")
   cd "$RUNNER_DIR"
   jit="$(< "$(run_dir)/${n}.jit")"

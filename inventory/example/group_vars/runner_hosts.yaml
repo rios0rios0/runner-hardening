@@ -30,6 +30,11 @@ runner_trust: 'internal'
 #                                    # one per 2 GB of RAM above a 1.5 GB reserve,
 #                                    # whichever is fewer. Lowering the count
 #                                    # retires the runners above it completely.
+# runner_places: 0                   # GitHub, with several organisations on the host: how
+#                                    # many jobs it runs at a time, whoever sent them. Each
+#                                    # registration gets one runner per place; leave
+#                                    # runner_count out. The next two then count places
+# runner_place_turn: 5               # seconds the last to work lets the others go first
 # runner_heavy_runners: 1            # runners 1..N also take heavy jobs; 0 for none
 # runner_codeql_ram: 'auto'          # the CODEQL_RAM every job sees: auto | off | <MB>
 # runner_slice_ceiling: 'none'       # none | heavy | all: see host_vars/build-02.yaml
@@ -43,7 +48,8 @@ runner_trust: 'internal'
 # runner_disk_soft_pct: 75           # the disk guard starts freeing caches here
 # runner_disk_hard_pct: 90           # the janitor prunes Docker in full here
 # runner_stale_days: 7               # unread this long, a cache entry goes first
-# runner_home_keep_extra: []         # $HOME-relative paths a home reset must keep
+# runner_home_keep_extra: []         # $HOME-relative paths a home reset must keep,
+#                                    # but for a change of the organisation
 # runner_home_seed: {}               # {relative_path: source on the host}, copied
 #                                    # once into every runner home. Both survive
 #                                    # every reset, untrusted too: see public-01.

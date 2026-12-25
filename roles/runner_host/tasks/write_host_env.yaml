@@ -1,0 +1,20 @@
+---
+# Written twice in a converge, by runtime.yaml and by finish.yaml, with the
+# same template: see places_now.yaml for what the first one leaves as it was
+# (_runner_host_env_kept). A host whose places do not change gets the same file
+# both times. A vendor role that starts something which reads the places
+# includes this first.
+
+# Every runtime script takes its paths and thresholds from here, not from
+# values baked in at install time. A change to the trust level must reach an
+# idle runner before its next job, which the restart does: the disk guard reads
+# it before the runner registers again.
+- name: 'Write the host configuration the runtime scripts read'
+  ansible.builtin.template:
+    src: 'host.env.j2'
+    dest: "{{ _runner_host_env_file }}"
+    owner: 'root'
+    group: 'root'
+    mode: '0644'
+  notify: ['Restart the places service', 'Restart idle runners']
+  register: '_runner_host_env_written'

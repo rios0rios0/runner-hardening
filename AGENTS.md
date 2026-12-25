@@ -121,9 +121,12 @@ those read. The table names each script by its installed path; `<sbin>` is
 | `/usr/local/sbin/<sbin>-diskguard`                       | `roles/runner_host/files/runner-diskguard.sh`  | root-only; before each job, frees that runner's caches under disk pressure, or resets it in full when `trust=untrusted` |
 | `/usr/local/sbin/<sbin>-janitor` + timer                 | `roles/runner_host/files/runner-janitor.sh`    | daily Docker trim, measured on the homes' filesystem, and health check, then `vendor_janitor` |
 | `/usr/local/sbin/<sbin>-reboot-if-idle` + timer          | `roles/runner_host/files/runner-reboot-if-idle.sh` | reboots only 02:00–05:00, and only when no runner is busy (`runner_busy`: no worker in any runner unit's cgroup), at two looks 2 s apart. No PAT, so the same on both flavours |
-| `/usr/local/sbin/<sbin>-admin`                           | `roles/runner_host/files/runner-admin.sh`      | the on-box modes: `verify`, `diagnose`, `audit`, `reap`, `sandbox-probe`/`-relax`/`-off`, `drain [n…]`, `undrain [n…]`, `restart-idle`, `busy <n>`, `instances`; the global `--yes` answers every question |
+| `/usr/local/sbin/<sbin>-admin`                           | `roles/runner_host/files/runner-admin.sh`      | the on-box modes: `verify`, `diagnose`, `audit`, `reap`, `sandbox-probe`/`-relax`/`-off`, `drain [n…]`, `undrain [n…]`, `restart-idle [--outdated]`, `busy <n>`, `instances`; the global `--yes` answers every question |
 | `/usr/local/sbin/gha-jitconfig`, `gha-jitreap`           | `roles/runner_github/files/gha-jitconfig.sh`, `gha-jitreap.sh` | root-only; wait out any backoff and mint one single-use JIT config at the runner's registration, with that registration's PAT, adding `heavy` for runners 1..`GHA_HEAVY_RUNNERS`; count job-less cycles and delete the registration where it was minted (`<n>.reg`) |
 | `/usr/local/libexec/runner-hardening/gha-run-ephemeral`  | `roles/runner_github/files/gha-run-ephemeral.sh` | `0755` root, outside the tree a job can write; hands `run.sh` the JIT config in `ACTIONS_RUNNER_INPUT_JITCONFIG`, never on its command line, runs exactly one job, and on a stop waits for `run.sh` to finish before it cleans up |
+| `/usr/local/sbin/gha-reset`                              | `roles/runner_github/files/gha-reset.sh`       | root-only; `gha-reset <n>`, called by `gha-jitconfig` when a runner is about to register at another registration than the one its record names: puts the runner's home, tool cache and tree aside, makes new ones, deletes the old ones, then writes the record. Touches nothing when something it needs is missing, and the runner then does not register. `gha-reset <n> leftovers`, from the janitor, deletes what an earlier one could not |
+| `/usr/local/sbin/gha-places` + `gha-places.service`      | `roles/runner_github/files/gha-places.sh`, `templates/gha-places.service.j2` | only with `runner_places`; once a second looks for a worker in every runner's cgroup, and while a place has one keeps the other organisations' runners of that place unregistered |
+| `/usr/local/libexec/runner-hardening/gha-job-started.sh` | `roles/runner_github/files/gha-job-started.sh` | only with `runner_places`; the runner's job-started hook, in which a job waits while its place is taken. Keeps its `.sh`: the runner picks the interpreter by it |
 | `/usr/local/sbin/azp-cycle`, `azp-register`              | `roles/runner_azure_devops/files/azp-cycle.sh`, `azp-register.sh` | root-only; the backoff before a cycle and the job-less count after it; registration as root (`AGENT_ALLOW_RUNASROOT=1`) in a pristine, root-owned unpack, the PAT in `VSTS_AGENT_INPUT_TOKEN`, then the tree handed to `azp<n>`; removal through the REST API by the ids in `/var/lib/runner-hardening/azp/<n>.json` |
 | `/usr/local/libexec/runner-hardening/azp-run-once`       | `roles/runner_azure_devops/files/azp-run-once.sh` | `./run.sh --once` as the agent user |
 | `/usr/local/libexec/runner-hardening/azp-bin/docker`     | `roles/runner_azure_devops/files/azp-docker.sh` | first on every agent's `.path`; runs the agent's own `docker exec -u <its uid>` of a container job's step as container root, which rootless Docker makes the agent's own user, and hands every other call to the next `docker` on `PATH` unchanged |
@@ -192,6 +195,9 @@ run-helper sets to 0 even on a terminated error.
 | `/etc/github-runner/pat`                | the admin PAT, `0600 root:root`, never readable by a job           |
 | `/etc/github-runner/registrations/<name>.env`, `<name>.pat` | one pair for each `runner_github_more_registrations` entry: its place, group, labels and `GHA_RUNNERS`, and that organisation's admin PAT; both `0600 root:root` in a `0700` directory, which exists only while an entry does |
 | `/etc/github-runner/registrations/main` | the `GHA_RUNNERS` the main registration keeps, on a host with further ones |
+| `/var/lib/runner-hardening/registered/gha<n>` | the registration runner `n` last worked for; `0600 root`. Missing, another one, or `-` (a reset that did not end): `gha-reset` before it registers |
+| `/etc/runner-hardening/gha<n>.env`      | with `runner_places`, the runner's `.env` with the hook, `0640 root:gha<n>`, mounted read-only over the one in its tree |
+| `/run/gha-runner/places/<p>`, `places.alive`, `<n>.place`, `<n>.rest`, `<n>.gone`, `<n>.minted` | with `runner_places`: who has each place (root-only), the service's sign of life, what runner `n` may know of its own place, that it rests, the registration the service deletes or has deleted and how far that is (id, invocation, `asked`, `gone` or `done`), the last epoch used in its name |
 | `/etc/azure-pipelines-agent/env`        | the Azure DevOps settings, `0600`; never a PAT                     |
 | `/opt/actions-runner/<n>`, `/opt/azure-pipelines-agent/<n>` | one instance tree per runner, owned by its user, `0750` |
 | `/home/<prefix><n>`                     | the runner's `$HOME`: package caches, SDKs, the rootless Docker data root; kept between jobs |
@@ -329,9 +335,72 @@ run-helper sets to 0 even on a terminated error.
   `registrations/main` names it, and `gh_load` clears the main answers before it
   reads another registration's, so a missing or partial file is an error. The
   main PAT alone carries no organisation in its name, so `registrations.yaml`
-  refuses a changed main place without `runner_github_pat` on such a host. Without any entry, `/etc/github-runner/env` and
-  `pat` stay byte for byte the installer's and no `registrations/` directory
-  exists; keep it that way.
+  refuses a changed main place without `runner_github_pat` on such a host.
+  Without any entry, `/etc/github-runner/env` and `pat` stay byte for byte the
+  installer's and no `registrations/` directory exists; keep it that way.
+- **The places service decides, and everything else only reads.** With
+  `runner_places`, `gha-places` is the only writer of the state in `lib.sh`'s
+  PLACES section, and what it knows comes from the cgroups and systemd, never
+  from a file a job can write. The order replaces a lock: it writes that the
+  door is closed and then reads the registrations; `gha-jitconfig` registers and
+  then reads the door. Keep both orders. It only ever asks systemd for
+  `try-restart`, so a stopped or drained runner stays down. `<n>.place`, the
+  hook and the job's log never say who has the place. When the service is
+  silent for `PLACES_STALE` seconds, runners register and jobs start: never
+  make a job wait for a service that is down.
+- **A runner never carries one organisation's files to another.** `gha-reset`
+  sets the record to `-` first and writes it last, after `sync`, so an interrupted
+  reset starts over (a *missing* record is one `worked_for.yaml` may fill in). A
+  runner without a record is emptied too: `worked_for.yaml` writes one only where
+  the answer is known, before the helpers that ask for it. Nothing that a job
+  wrote is read or carried over.
+- **Put aside, then make new; never clean in place.** A job may have opened its
+  directories to every other runner, and those run jobs while root empties them.
+  So `gha-reset` renames the home and the tool cache whole into a directory of
+  root's (`.<name>.emptied` beside them) and makes new inodes; the tree, which
+  the unit starts in, is closed and its content moved. Root walks only what
+  nobody can enter, with `rm`, which follows no link. Where somebody else can
+  still exchange a name (a shared directory, or a directory in there that a
+  neighbour holds open), root changes nothing: `as_owner` does, with the number
+  of the file's owner and the one capability to pass directories, so a link
+  reaches only that owner's files. The runner's new home belongs to the same
+  owner, which is why `empty_shared` and `close_aside` come before it exists.
+  `test/converge/reset.sh` attacks all of this with real ids.
+- **Root gives a directory away last.** Once a runner owns it, a program of that
+  runner can put a link in the way of whatever root still does in there. So a new
+  tree is filled, and what lies in it changes its owner, while the directory itself
+  is root's and `0700`; its own owner and mode come last (`new_tree`,
+  `tree_extract.yaml`, `unpack_agent.yaml`). Never `chown -R` or `recurse: true` on
+  the directory itself: GNU's `chown` changes it last, but uutils' (Ubuntu `26.04`)
+  and Ansible's `file` change it first.
+- **A name that a job chose is never split.** A file name may hold a line break,
+  so a list of paths ends each with a NUL (`printf '%s\0'`, `find -print0`,
+  `mapfile -d ''`, `read -d ''`), and a message prints it with `%q`. Split at a
+  line break, half a name is another path, which root would delete or read. The
+  same for `eval`, a `printf` format, arithmetic and an unquoted pattern.
+- **A list of the kernel is read whole before it is used.** `/proc` and
+  `/sys/fs/cgroup` make a list anew at each `read` of a loop, so a row that goes
+  meanwhile hides the next one: `mapfile` first, then the loop.
+- **No organisation's name in a process's arguments.** Any job can read them in
+  `/proc`, or see them in `ps`. curl reads the address from a file
+  (`gh_address`, `--config`) and the body from stdin, `logger` its text from
+  stdin, and `gha-reset` looks the registration up for itself. A temporary file's
+  name does not hold one either.
+- **What a script needs is installed before the script.** A runner may start
+  between any two tasks of a converge, and a converge may stop there: the
+  libraries, the disk guard and the runner release, then `gha-reset`,
+  `gha-places` and the hook, the wrapper, `gha-jitreap`, `gha-jitconfig`, and the
+  units and the number of places last. `test/runtime/order_test.sh` holds the
+  order. A new library or hook file keeps working for the old scripts beside it.
+  A runner that cannot be emptied never registers at another organisation,
+  whatever is missing.
+- **What runs is compared with what is installed.** A handler, or `is changed`,
+  is forgotten when a converge stops before it acts, and the next one sees no
+  change: a running service or an idle listener would keep the old code. So
+  `outdated` in `lib.sh` compares when a unit started with when its files were
+  put there; `gha-places outdated` and `gha-admin restart-idle --outdated` ask it
+  in every converge. A new file that either of them reads at its start goes in
+  `places_outdated` or `runner_outdated`.
 - **`reap` and `verify` touch only this host's registrations.** They match a
   registration to this host by its exact runner name or the `<host>-` prefix,
   and spare names minted in the last 5 minutes, so a runner that has just
@@ -352,8 +421,8 @@ run-helper sets to 0 even on a terminated error.
   guaranteed idle: put any line ahead of the guard's and it can delete a
   toolchain from under a job its runner was just handed. Every path it clears is
   job-writable, so a job can plant a symlink there; `as_runner` drops to the
-  runner user (`setpriv`) for every deletion, which caps what a planted link can
-  reach at what the job could delete itself. Do not "simplify" a deletion back
+  runner user (`setpriv`) for every deletion (but `gha-reset`, above), which caps
+  what a planted link can reach at what the job could delete itself. Do not "simplify" a deletion back
   to root. With `trust=untrusted` it resets the runner in full before every
   job — that reset, not a wrapper's post-job wipe, is what keeps one fork PR's
   state from the next, because a job can kill its wrapper before the wrapper's
@@ -435,7 +504,8 @@ These sets live in more than one file and drift silently:
 
 1. `bash -n` on every `*.sh` under `roles/` and `test/`;
 2. `test/runtime/run.sh`, which runs every `test/runtime/*_test.sh`
-   (`host_test.sh`, `github_test.sh`, `azure_devops_test.sh`), each in its own
+   (`host_test.sh`, `github_test.sh`, `places_test.sh`, `reset_test.sh`,
+   `order_test.sh`, `run_test.sh`, `azure_devops_test.sh`), each in its own
    process, and prints a total. It counts the protocol lines below rather than
    trusting a file's own summary, and fails a file that exits non-zero without
    reporting why, or that ran no case;
@@ -459,7 +529,9 @@ These sets live in more than one file and drift silently:
 8. `test/ansible/registrations.yaml`: what `registrations.yaml` works out from
    each `runner_github_more_registrations` answer, every answer it refuses,
    that no PAT enters a fact, and the rendered `env` and registration files;
-9. `ansible-playbook --syntax-check` on every `playbooks/*.yaml`.
+9. `test/ansible/places.yaml`: the count that follows from `runner_places`, what
+   is refused beside it, and the drop-ins, `host.env` and service it renders;
+10. `ansible-playbook --syntax-check` on every `playbooks/*.yaml`.
 
 `test/runtime/harness.sh` is what every runtime test file sources. It lays out
 a scratch box shaped like a real one (`new_box`), and drives the real scripts
@@ -481,12 +553,17 @@ box has and a test run does not:
   one case, source the file's setup and call the function, or just run the
   whole suite.
 - `.github/workflows/converge.yaml` is the only automated run on a real box:
-  both playbooks on a disposable `ubuntu-24.04` VM, twice, failing unless the
+  both playbooks on disposable `ubuntu-24.04` and `ubuntu-26.04` VMs, twice, failing unless the
   second converge reports `changed=0` and `failed=0`, then
   `systemd-analyze verify` on the installed units. It sets
   `runner_start_units: false`, `runner_github_validate_pat: false` and
   `runner_azp_skip_registration: true`, so it proves the install, never a
-  registration or a job. It also sets every `runner_dns_*` variable and fails
+  registration or a job. The exception is `test/converge/places.sh`, which it
+  runs on the GitHub VM after a converge with `runner_places`: the installed
+  units, with doubles of GitHub's API and of `run.sh`, take turns there. Never
+  run that script anywhere else. `test/converge/reset.sh` runs in plain
+  containers of both Ubuntu versions, there and on your own machine, because it
+  needs real users and no systemd. The workflow also sets every `runner_dns_*` variable and fails
   unless the drop-in holds them, `resolvectl status` lists each server and
   names still resolve.
 

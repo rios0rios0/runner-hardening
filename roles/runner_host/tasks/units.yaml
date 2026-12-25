@@ -232,6 +232,16 @@
     - name: 'Apply the new definitions'
       ansible.builtin.meta: 'flush_handlers'
 
+    # The handler above knows what this converge changed. One before it may have
+    # stopped between a change and its restart, and an idle runner that still runs
+    # the old definition would take one more job on it.
+    - name: 'Restart the idle runners that started before what is installed'
+      ansible.builtin.command:
+        argv: ["/usr/local/sbin/{{ runner_sbin_prefix }}-admin", 'restart-idle', '--outdated']
+      register: '_runner_host_restart_outdated'
+      changed_when: "_runner_host_restart_outdated.stdout is search('(?m)^restarted [0-9]+')"
+      when: "runner_start_units | bool"
+
     # A dry run of a first converge has no unit template on disk to enable.
     - name: 'Enable every runner'
       ansible.builtin.systemd_service:

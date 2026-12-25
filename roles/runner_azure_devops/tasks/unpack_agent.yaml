@@ -65,22 +65,19 @@
     creates: "{{ _runner_azp_staging }}/.agent"
   when: "_runner_azp_register | bool"
 
-# Extracted and registered as root, then handed over.
-- name: "Hand the unpacked agent to its user, for instance {{ _runner_azp_n }}"
-  ansible.builtin.file:
-    path: "{{ _runner_azp_staging }}"
-    state: 'directory'
-    owner: "{{ runner_user_prefix }}{{ _runner_azp_n }}"
-    group: "{{ runner_user_prefix }}{{ _runner_azp_n }}"
-    recurse: true
-    follow: false
-
-# tar restores the archive's mode onto the directory; pinned rather than inherited.
-- name: "Pin the mode of the unpacked agent, for instance {{ _runner_azp_n }}"
-  ansible.builtin.file:
-    path: "{{ _runner_azp_staging }}"
-    state: 'directory'
-    mode: '0750'
+# Extracted and registered as root, then handed over: only what lies in the
+# staging directory, which itself stays root's and closed until root has nothing
+# more to do in it. The agent's user may have processes, and `recurse` of the
+# file module gives the directory away first and then walks it by name: a link
+# put in the way would hand that user a file of root's.
+- name: "Hand what is in the unpacked agent to its user, for instance {{ _runner_azp_n }}"
+  ansible.builtin.command:
+    argv: ['find', "{{ _runner_azp_staging }}", '-mindepth', '1', '-maxdepth', '1',
+           '-exec', 'chown', '-R', '-h', "{{ _owner }}:{{ _owner }}", '--', '{}', '+']
+  register: '_runner_azp_handed'
+  changed_when: "_runner_azp_handed.rc == 0"
+  vars:
+    _owner: "{{ runner_user_prefix }}{{ _runner_azp_n }}"
 
 # The work directory is the agent's warm cache (the lru work policy), and only
 # ever its own user's: kept across a registration that replaces the tree.
@@ -94,6 +91,16 @@
   ansible.builtin.file:
     path: "{{ runner_base_dir }}/{{ _runner_azp_n }}"
     state: 'absent'
+
+# The last step on the tree itself, whose name only root can exchange.
+- name: "Open the unpacked agent to its user, for instance {{ _runner_azp_n }}"
+  ansible.builtin.file:
+    path: "{{ _runner_azp_staging }}"
+    state: 'directory'
+    owner: "{{ runner_user_prefix }}{{ _runner_azp_n }}"
+    group: "{{ runner_user_prefix }}{{ _runner_azp_n }}"
+    mode: '0750'
+    follow: false
 
 - name: "Move the unpacked agent into the place of instance {{ _runner_azp_n }}"
   ansible.builtin.command:

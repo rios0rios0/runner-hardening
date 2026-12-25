@@ -107,6 +107,10 @@ stale() { # stale <path>
   [[ -z "$(find "$1" -type f -amin "-$(( STALE_DAYS * 1440 ))" -print -quit 2>/dev/null)" ]]
 }
 
+# Every lister below ends each path with a NUL, never a newline. The names are a
+# job's to choose, and a newline in one would make two paths of it: neither the
+# entry, so it would never go, and the second whatever the job wrote there.
+
 # The entries of a home a reset removes, each one whole: everything except
 # KEEP, descending only into the directories that lead to a KEEP entry and into
 # SPLIT. Never deeper - half a Go module or half a pub package is a corrupt
@@ -126,7 +130,7 @@ home_entries() { # home_entries <dir> [<path relative to the home>]
     if (( descend )) && [[ -d "$e" && ! -L "$e" ]]; then
       home_entries "$e" "$r"
     else
-      printf '%s\n' "$e"
+      printf '%s\0' "$e"
     fi
   done
   return 0
@@ -141,7 +145,7 @@ tool_entries() { # tool_entries <toolcache>
   for t in "$1"/*; do
     [[ -d "$t" && ! -L "$t" ]] || continue
     for e in "$t"/*; do
-      if [[ -d "$e" && ! -L "$e" ]]; then printf '%s\n' "$e"; fi
+      if [[ -d "$e" && ! -L "$e" ]]; then printf '%s\0' "$e"; fi
     done
   done
   return 0
@@ -153,11 +157,11 @@ tool_entries() { # tool_entries <toolcache>
 evict_stale() { # evict_stale <lister> <root> [<remover>]
   local e remover="${3:-rm_tree}"
   local -a all=() gone=()
-  mapfile -t all < <("$1" "$2")
+  mapfile -d '' -t all < <("$1" "$2")
   for e in ${all[@]+"${all[@]}"}; do
     stale "$e" || continue
     "$remover" "$e"
-    [[ -e "$e" || -L "$e" ]] || gone+=("${e#"$2"/}")
+    [[ -e "$e" || -L "$e" ]] || gone+=("$(printf '%q' "${e#"$2"/}")")
   done
   (( ${#gone[@]} )) && log "evicted ${#gone[@]} unused for ${STALE_DAYS}+ days: ${gone[*]}"
   return 0
@@ -181,7 +185,7 @@ build_dirs() { # build_dirs <runner dir> -> each _work/<n>, one pipeline's build
   local e
   work_is_real "$1" || return 0
   for e in "$1"/_work/*; do
-    if [[ -d "$e" && ! -L "$e" && "${e##*/}" =~ ^[0-9]+$ ]]; then printf '%s\n' "$e"; fi
+    if [[ -d "$e" && ! -L "$e" && "${e##*/}" =~ ^[0-9]+$ ]]; then printf '%s\0' "$e"; fi
   done
   return 0
 }
@@ -192,7 +196,7 @@ task_versions() { # task_versions <runner dir> -> each _work/_tasks/<task>/<vers
   for t in "$1"/_work/_tasks/*; do
     [[ -d "$t" && ! -L "$t" ]] || continue
     for e in "$t"/*; do
-      if [[ -d "$e" && ! -L "$e" ]]; then printf '%s\n' "$e"; fi
+      if [[ -d "$e" && ! -L "$e" ]]; then printf '%s\0' "$e"; fi
     done
   done
   return 0
@@ -208,7 +212,7 @@ diag_logs() { # diag_logs <runner dir> -> each _diag/*.log
   local e
   [[ -d "$1/_diag" && ! -L "$1/_diag" ]] || return 0
   for e in "$1"/_diag/*.log; do
-    if [[ -f "$e" && ! -L "$e" ]]; then printf '%s\n' "$e"; fi
+    if [[ -f "$e" && ! -L "$e" ]]; then printf '%s\0' "$e"; fi
   done
   return 0
 }
@@ -249,7 +253,7 @@ evict_stale_work() {
 # one download per task; both are cheaper than an image store or a toolchain.
 drop_build_dirs() {
   local -a e=()
-  mapfile -t e < <(build_dirs "$R")
+  mapfile -d '' -t e < <(build_dirs "$R")
   rm_tree ${e[@]+"${e[@]}"}
 }
 drop_task_cache() {
@@ -269,11 +273,11 @@ prune_docker() {
   return 0
 }
 wipe_toolcache() {
-  local -a e=(); mapfile -t e < <(find "$TC" -mindepth 1 -maxdepth 1 2>/dev/null)
+  local -a e=(); mapfile -d '' -t e < <(find "$TC" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
   rm_tree ${e[@]+"${e[@]}"}
 }
 reset_home() {
-  local -a e=(); mapfile -t e < <(home_entries "$H")
+  local -a e=(); mapfile -d '' -t e < <(home_entries "$H")
   rm_tree ${e[@]+"${e[@]}"}
 }
 
@@ -335,16 +339,18 @@ keep_unit_reference() {
   return 0
 }
 
-# restore_unit - puts the unit back from its reference copy when they differ,
-# keeps it enabled, and restarts the daemon from it
-restore_unit() {
-  local ref dir
+# put_unit_back - puts the unit back from its reference copy when they differ,
+# and keeps it enabled; 1 when there is no copy. gha-reset calls it too, while
+# the user manager is down.
+put_unit_back() {
+  local ref dir why=""
   ref=$(unit_reference)
   if [[ ! -s "$ref" ]]; then
     log "no reference copy of the rootless daemon's user unit at ${ref} - left as it is"
-    return 0
+    return 1
   fi
   dir="${H}/.config/systemd/user"
+  if [[ -e "${H}/${UNIT_REL}" || -L "${H}/${UNIT_REL}" ]]; then why=": a job had changed it"; fi
   if ! cmp -s "$ref" <(read_untrusted "${H}/${UNIT_REL}" 2>/dev/null); then
     # Written by the runner's user, from the root-owned copy on its stdin, and
     # renamed into place: over a link or a directory a job put there, never
@@ -352,12 +358,18 @@ restore_unit() {
     as_runner "$N" sh -c 'rm -rf -- "$1/docker.service" "$1/.docker.service.new" && mkdir -p -- "$1" &&
       cat > "$1/.docker.service.new" && mv -f -- "$1/.docker.service.new" "$1/docker.service"' \
       _ "$dir" < "$ref" 2>/dev/null
-    log "put the rootless daemon's user unit back from ${ref}: a job had changed it"
+    log "put the rootless daemon's user unit back from ${ref}${why}"
   fi
   if [[ ! -L "${H}/${WANTS_REL}" ]]; then
     as_runner "$N" sh -c 'rm -rf -- "$2" && mkdir -p -- "${2%/*}" && ln -s -- "$1" "$2"' \
       _ "${H}/${UNIT_REL}" "${H}/${WANTS_REL}" 2>/dev/null
   fi
+  return 0
+}
+
+# restore_unit - the unit as it was installed, and the daemon restarted from it
+restore_unit() {
+  put_unit_back || return 0
   # Whatever the files say now, the daemon still running may be one a job
   # started some other way, or from a unit it changed and changed back.
   as_runner "$N" systemctl --user daemon-reload >/dev/null 2>&1
@@ -430,6 +442,20 @@ main() {
   # that is before its first job, so a box later made untrusted has a copy no
   # job could have touched.
   keep_unit_reference
+
+  # On a host with places, a runner whose place is taken starts only to rest.
+  # It does nothing here: its caches would be walked and emptied while the job
+  # of its place works, and it is not about to take a job. Nothing is lost by
+  # waiting. When the place opens its unit starts once more, and that start,
+  # before it registers, is the one that frees an over-full disk or resets an
+  # untrusted runner - for a registration that rarely builds too, since its
+  # runners start again after every job of the others. The mark holds for the
+  # whole cycle, so a door that opens a moment later cannot let this runner
+  # register without its guard.
+  if place_taken "$N"; then
+    mark_resting "$N"
+    exit 0
+  fi
 
   if ! runner_trusted; then
     reset_runner

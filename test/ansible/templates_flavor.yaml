@@ -155,7 +155,7 @@
         printf '%s\n' "$RUNNER_FLAVOR" "$RUNNER_USER_PREFIX" "$RUNNER_BASE" "$RUNNER_UNIT" "$RUNNER_SLICE"
         "$RUNNER_SBIN_PREFIX" "$RUNNER_CONFIG_DIR" "$RUNNER_COUNT" "$RUNNER_TRUST" "$RUNNER_WORKER_PATTERN"
         "$RUNNER_WORK_POLICY" "$RUNNER_TOOLCACHE_PREFIX" "$RUNNER_DISK_SOFT" "$RUNNER_DISK_HARD"
-        "$RUNNER_STALE_DAYS" "$RUNNER_DRAIN_TIMEOUT" "$RUNNER_HEAVY_RUNNERS" "$RUNNER_HOME_KEEP" "$RUNNER_OLD_USERS"
+        "$RUNNER_STALE_DAYS" "$RUNNER_DRAIN_TIMEOUT" "$RUNNER_HEAVY_RUNNERS" "$RUNNER_HOME_KEEP" "$RUNNER_HOME_SEED" "$RUNNER_OLD_USERS"
       - 'host-env'
       - "{{ test_dir }}/host.env"
   register: 'test_sourced'
@@ -239,5 +239,5 @@
       - ['a runner without a limit gains its part of what the limited one gave up', "{{ _files['instance.conf-limited-2'].splitlines() | select('match', _memory) | list == ['MemoryLow=2388M', 'MemoryMax=5365M', 'Environment=CODEQL_RAM=4564'] and _files['user-slice.conf-limited-2'].splitlines() | select('match', _memory) | list == ['MemoryLow=2388M', 'MemoryMax=5365M'] }}"]
       - ['the janitor runs daily and the reboot guard only in its window', "{{ ['OnCalendar=daily', 'RandomizedDelaySec=1h', 'Persistent=true'] | difference(_files['janitor.timer'].splitlines()) | length == 0 and ['OnCalendar=*-*-* 02..05:00:00', 'RandomizedDelaySec=20m', 'Persistent=true'] | difference(_files['reboot.timer'].splitlines()) | length == 0 }}"]
       - ['the timers run the flavour scripts', "{{ ('ExecStart=/usr/local/sbin/' ~ runner_sbin_prefix ~ '-janitor') in _files['janitor.service'].splitlines() and ('ExecStart=/usr/local/sbin/' ~ runner_sbin_prefix ~ '-reboot-if-idle') in _files['reboot.service'].splitlines() }}"]
-      - ['host.env reads back, through bash, exactly as written', "{{ test_sourced.stdout_lines == [runner_flavor, runner_user_prefix, runner_base_dir, runner_unit, runner_slice, runner_sbin_prefix, runner_config_dir, '3', 'internal', runner_worker_pattern, runner_work_policy, '/opt/hostedtoolcache-', '75', '90', '7', '1800', '1', '.config/systemd/user/docker.service .config/systemd/user/default.target.wants/docker.service .local/share/docker .m2/repository .nuget/packages', 'ci-old'] }}"]
+      - ['host.env reads back, through bash, exactly as written', "{{ test_sourced.stdout_lines == [runner_flavor, runner_user_prefix, runner_base_dir, runner_unit, runner_slice, runner_sbin_prefix, runner_config_dir, '3', 'internal', runner_worker_pattern, runner_work_policy, '/opt/hostedtoolcache-', '75', '90', '7', '1800', '1', '.config/systemd/user/docker.service .config/systemd/user/default.target.wants/docker.service .local/share/docker .m2/repository .nuget/packages', '.m2/repository /srv/seed/m2 .nuget/packages /srv/seed/nuget', 'ci-old'] }}"]
       - ['the neutral playbooks parse host.env to what bash reads, and take the flavour from it', "{{ _runner_host_env.values() | list == test_sourced.stdout_lines and runner_flavor == test_flavor.value.runner_flavor and runner_sbin_prefix == test_flavor.value.runner_sbin_prefix and runner_count_resolved | int == 3 }}"]

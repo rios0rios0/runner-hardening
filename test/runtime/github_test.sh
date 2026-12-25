@@ -46,7 +46,8 @@ it_ships_helpers_that_parse() {
   # given the JIT helpers, the wrapper and the hooks exactly as the role installs them
   # when each is parsed
   local f bad=""
-  for f in gha-jitconfig.sh gha-jitreap.sh gha-run-ephemeral.sh vendor.sh; do
+  for f in gha-jitconfig.sh gha-jitreap.sh gha-run-ephemeral.sh vendor.sh \
+           gha-reset.sh gha-places.sh gha-job-started.sh; do
     bash -n "${GITHUB_FILES}/${f}" 2>/dev/null || bad+="${f} "
   done
 
@@ -111,17 +112,29 @@ it_ships_a_jit_helper_that_registers_with_the_tested_labels() {
   # host-wide GHA_LABELS - is what the registration is sent with
   assert_eq "should define the tested label function in gha-jitconfig" "self-hosted,heavy" "$labels"
   assert_contains "should work out this runner's labels with runner_labels" \
-    "$jc" 'labels=$(runner_labels "$n" "$GHA_LABELS"'
+    "$jc" 'labels=$(runner_labels "$place" "$GHA_LABELS"'
   assert_contains "should register with the labels it worked out" \
-    "$jc" "split(\",\")' <<<\"\$labels\")"
+    "$jc" "labels:split(\",\"), work_folder:\"_work\"}' <<<\"\$labels\")"
 }
 it_ships_a_jit_helper_that_registers_with_the_tested_labels
+
+# reset_double <n> - stands for gha-reset in a mint, beside gha-jitconfig's own
+# functions: records the registration, as a reset that went well does
+reset_double() {
+  mkdir -p "$BOX/var/lib/runner-hardening/registered"
+  gh_registration_key > "$BOX/var/lib/runner-hardening/registered/gha$1"
+}
 
 # mint_probe <n> -> gha-jitconfig's own main for runner <n>, against the box.
 # It reaches the network only through the stand-in curl, which fails, so it
 # stops before anything root-only (the chown of the registration) is reached.
 mint_probe() {
-  ( . "${GITHUB_FILES}/gha-jitconfig.sh"; main "$1" )
+  (
+    . "${GITHUB_FILES}/gha-jitconfig.sh"
+    ensure_root_dir() { mkdir -p "$1"; }
+    run_reset() { reset_double "$@"; }
+    main "$1"
+  )
 }
 
 it_mints_with_the_token_in_a_file_and_the_runners_own_labels() {
@@ -410,6 +423,36 @@ it_checks_the_token_file_and_asks_github_with_the_token_in_a_file() {
 }
 it_checks_the_token_file_and_asks_github_with_the_token_in_a_file
 
+it_sends_no_request_without_an_address() {
+  # given an organisation and a repository, and parts that are missing or that
+  # would change the meaning of the file curl reads
+  new_box; github_config
+  local f="$BOX/state/address" p good="" bad="" said
+  for p in /orgs/your-org/actions/runners '/orgs/Your.Org_1/actions/runners?per_page=100&page=2' \
+           /repos/your-org/your.repo/actions/runners/generate-jitconfig /orgs/your-org/actions/runners/12; do
+    good+="$(vendor_probe "gh_address '$f' '$p' && cat '$f'")"$'\n'
+  done
+
+  # when an address is made of each
+  for p in '' /orgs//actions/runners /repos/your-org//actions/runners '/orgs/a"b/actions/runners' \
+           $'/orgs/a\nb/actions/runners' /orgs/your-org /orgs/a/b/actions/runners; do
+    vendor_probe "gh_address '$f' '$p'" && bad+="accepted [$p] "
+    [[ ! -s "$f" ]] || bad+="left something for [$p] "
+  done
+  said=$(vendor_probe 'gh_load; GHA_ORG=""; gh_api GET "$(gh_runners_path)"; echo "code ${GH_CODE}"' 2>&1)
+
+  # then only whole ones are, and a request without one is an error, not a
+  # request: nothing is asked of GitHub
+  assert_eq "should write whole addresses" "$(printf 'url = "https://api.github.com%s"\n' \
+    /orgs/your-org/actions/runners '/orgs/Your.Org_1/actions/runners?per_page=100&page=2' \
+    /repos/your-org/your.repo/actions/runners/generate-jitconfig /orgs/your-org/actions/runners/12)" "${good%$'\n'}"
+  assert_eq "should write nothing else" "" "$bad"
+  assert_contains "should say that there is none" "$said" "no address for a request to GitHub"
+  assert_contains "should count as no answer" "$said" "code 000"
+  assert_eq "should not start a request" "no" "$(exists "$BOX/state/curl.log")"
+}
+it_sends_no_request_without_an_address
+
 it_shows_how_to_start_a_runner_by_hand_without_sudo_inside() {
   # given a GitHub box
   new_box
@@ -563,7 +606,7 @@ api_that_mints() {
   cat > "$BOX/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 state="${STANDIN_STATE:?}"
-printf 'curl %s\n' "$*" >> "${state}/curl.log"
+. "${state}/curl-request"
 prev=""
 for a in "$@"; do
   if [[ "$prev" == "-H" && "$a" == @* ]]; then
@@ -571,7 +614,7 @@ for a in "$@"; do
   fi
   prev="$a"
 done
-if [[ "$*" == *generate-jitconfig* ]]; then
+if [[ "$address" == *generate-jitconfig* ]]; then
   printf '{"encoded_jit_config":"fixture-jit-placeholder","runner":{"id":42}}'
   exit 0
 fi
@@ -586,6 +629,7 @@ mint_as_root() {
   (
     . "${GITHUB_FILES}/gha-jitconfig.sh"
     ensure_root_dir() { mkdir -p "$1"; }
+    run_reset() { reset_double "$@"; }
     chown() { :; }
     main "$1"
   )
@@ -696,6 +740,7 @@ it_registers_with_what_is_stored_after_the_backoff_not_before() {
   (
     . "${GITHUB_FILES}/gha-jitconfig.sh"
     ensure_root_dir() { mkdir -p "$1"; }
+    run_reset() { reset_double "$@"; }
     chown() { :; }
     wait_out_backoff() { second_registration 3; printf '%s-rotated' "$TOKEN" > "$BOX/etc/github-runner/pat"; }
     main 2
@@ -828,7 +873,7 @@ it_asks_before_it_reaps_at_every_registration() {
   new_box; github_config; second_registration
   cat > "$BOX/bin/curl" <<'EOF'
 #!/usr/bin/env bash
-printf 'curl %s\n' "$*" >> "${STANDIN_STATE:?}/curl.log"
+. "${STANDIN_STATE:?}/curl-request"
 while (( $# )); do [[ "$1" == "-o" ]] && out="$2"; shift; done
 printf '{"runners":[{"id":7,"name":"build-01-2-1000000000","status":"offline"}]}' > "$out"
 printf 200

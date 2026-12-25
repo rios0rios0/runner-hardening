@@ -1,7 +1,8 @@
 ---
 # runner_home_seed: each source is copied once into every runner home that
 # does not have that path yet; a home that has it is never touched again.
-# Every key is also in RUNNER_HOME_KEEP, so a home reset keeps it.
+# Every key is also in RUNNER_HOME_KEEP, so a home reset keeps it. The copy is
+# lib.sh's seed_path, which gha-reset runs for a new home as well.
 
 - name: 'Look for the seed sources'
   ansible.builtin.stat:
@@ -25,8 +26,8 @@
     argv:
       - '/bin/bash'
       - '-c'
-      - "{{ _runner_host_seed_script }}"
-      - 'seed'
+      - '. "$0" && seed_path "$@"'
+      - "{{ _runner_host_lib_dir }}/lib.sh"
       - "{{ _runner_host_seed_pair[0].value }}"
       - "{{ _home }}/{{ _runner_host_seed_pair[0].key }}"
       - "{{ runner_user_prefix }}{{ _runner_host_seed_pair[1] }}"

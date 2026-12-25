@@ -4,93 +4,9 @@
 # not the one wanted, so a converge that changes nothing else never takes a
 # runner out of service. The installer re-extracted every tree on every
 # install, which drained the whole box each time.
-
-- name: 'Ask GitHub which runner release is the latest'
-  ansible.builtin.uri:
-    url: "{{ _runner_github_api }}/repos/actions/runner/releases/latest"
-    method: 'GET'
-    headers:
-      Accept: 'application/vnd.github+json'
-      X-GitHub-Api-Version: "{{ _runner_github_api_version }}"
-    timeout: 30
-  register: '_runner_github_release'
-  failed_when: false
-  check_mode: false
-  when: "runner_github_version | string == 'latest'"
-
-- name: 'Settle the runner release to install'
-  ansible.builtin.set_fact:
-    _runner_github_version: >-
-      {{ ((_runner_github_release.json | default({})).tag_name | default('')
-          if runner_github_version | string == 'latest'
-          else runner_github_version) | string | regex_replace('^v', '') }}
-
-- name: 'Require a runner release to install'
-  ansible.builtin.assert:
-    that: "_runner_github_version is match('^[0-9]+[.][0-9]+[.][0-9]+$')"
-    fail_msg: >-
-      could not determine the latest runner version (HTTP {{ _runner_github_release.status | default('?') }}:
-      {{ (_runner_github_release.json | default({})).message | default(_runner_github_release.msg | default('no response')) }}).
-      Pin runner_github_version to a release such as 2.338.2 to skip the lookup.
-    quiet: true
-
-- name: 'Name the cached copy of the release'
-  ansible.builtin.set_fact:
-    _runner_github_tarball: "/var/cache/actions-runner-{{ _runner_github_version }}.tar.gz"
-
-- name: 'Look for the release in the cache'
-  ansible.builtin.stat:
-    path: "{{ _runner_github_tarball }}"
-    get_checksum: false
-  register: '_runner_github_tarball_stat'
-
-# Fetched only when no non-empty copy is cached, as the installer did. Given
-# an existing file and no checksum, get_url asks the server again on every
-# run, which costs a converge that changes nothing a request, and a full
-# download from any server that ignores If-Modified-Since.
-- name: 'Download the runner release'
-  ansible.builtin.get_url:
-    url: "{{ _runner_github_download }}/v{{ _runner_github_version }}/actions-runner-linux-x64-{{ _runner_github_version }}.tar.gz"
-    dest: "{{ _runner_github_tarball }}"
-    force: true
-    owner: 'root'
-    group: 'root'
-    mode: '0644'
-    timeout: 120
-  register: '_runner_github_downloaded'
-  retries: 3
-  delay: 5
-  until: "_runner_github_downloaded is succeeded"
-  when: "not (_runner_github_tarball_stat.stat.exists and _runner_github_tarball_stat.stat.size > 0)"
-
-# Applied to a cached copy as well, not only after a download: one left by an
-# earlier run may be 0600.
-- name: 'Keep the cached release readable'
-  ansible.builtin.file:
-    path: "{{ _runner_github_tarball }}"
-    owner: 'root'
-    group: 'root'
-    mode: '0644'
-  when: "not ansible_check_mode or _runner_github_tarball_stat.stat.exists"
-
-# Every converge, not only after a download: a cached copy can be as truncated
-# as a fresh one. unarchive cannot test an archive without extracting it.
-- name: 'Prove the release is a whole archive'
-  when: "not ansible_check_mode"
-  block:
-    - name: 'List the archive without extracting it'
-      ansible.builtin.shell: "tar -tzf {{ _runner_github_tarball | quote }} >/dev/null" # noqa: command-instead-of-module
-      changed_when: false
-  rescue:
-    - name: 'Drop the corrupt release'
-      ansible.builtin.file:
-        path: "{{ _runner_github_tarball }}"
-        state: 'absent'
-    - name: 'Stop on a corrupt release'
-      ansible.builtin.fail:
-        msg: >-
-          runner tarball {{ _runner_github_tarball }} is corrupt; it has been removed, so
-          the next converge downloads it again.
+#
+# The archive, _runner_github_tarball, and its version, _runner_github_version,
+# are release.yaml's, which has proven it whole.
 
 - name: 'Find the runner releases in the cache'
   ansible.builtin.find:
@@ -101,7 +17,7 @@
 
 # Only now that this release is proven good: every converge that meets a new
 # release downloads it, and nothing else removes the one before (about 220 MB
-# each).
+# each). Until then gha-reset takes the older one when the new one is not whole.
 - name: 'Remove the older runner releases'
   ansible.builtin.file:
     path: "{{ item }}"

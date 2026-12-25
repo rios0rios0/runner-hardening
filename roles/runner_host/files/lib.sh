@@ -84,14 +84,15 @@ confirm() {
 
 # The keys host.env carries. Cleared before the file is read, so what a script
 # sees is what this box's file says, never something inherited from whatever
-# started the script. The last five are never written on a box: see below.
+# started the script. The last six are never written on a box: see below.
 HOST_ENV_KEYS=(RUNNER_FLAVOR RUNNER_USER_PREFIX RUNNER_BASE RUNNER_UNIT RUNNER_SLICE
                RUNNER_SBIN_PREFIX RUNNER_CONFIG_DIR RUNNER_COUNT RUNNER_TRUST
                RUNNER_WORKER_PATTERN RUNNER_WORK_POLICY RUNNER_TOOLCACHE_PREFIX
                RUNNER_DISK_SOFT RUNNER_DISK_HARD RUNNER_STALE_DAYS RUNNER_DRAIN_TIMEOUT
                RUNNER_HEAVY_RUNNERS RUNNER_HOME_KEEP RUNNER_OLD_USERS
+               RUNNER_HOME_SEED RUNNER_PLACES RUNNER_PLACE_TURN
                RUNNER_HOME_ROOT RUNNER_RUN_ROOT RUNNER_SYSTEMD_DIR
-               RUNNER_STATE_DIR RUNNER_CGROUP_ROOT)
+               RUNNER_STATE_DIR RUNNER_CGROUP_ROOT RUNNER_UPTIME_FILE)
 
 # load_host_env -> 1 when this box has no usable host.env. RUNNER_HOST_ENV
 # names another file; only the test suite does that.
@@ -102,7 +103,7 @@ load_host_env() {
   # shellcheck source=/dev/null
   . "$f" || return 1
 
-  # Five roots a box's host.env never names, so on a box they are always the
+  # Six paths a box's host.env never names, so on a box they are always the
   # real ones. The test suite names them, to run these scripts as non-root
   # against a scratch tree laid out like a box.
   RUNNER_HOME_ROOT="${RUNNER_HOME_ROOT:-/home}"
@@ -110,6 +111,7 @@ load_host_env() {
   RUNNER_SYSTEMD_DIR="${RUNNER_SYSTEMD_DIR:-/etc/systemd/system}"
   RUNNER_STATE_DIR="${RUNNER_STATE_DIR:-/var/lib/runner-hardening}"
   RUNNER_CGROUP_ROOT="${RUNNER_CGROUP_ROOT:-/sys/fs/cgroup}"
+  RUNNER_UPTIME_FILE="${RUNNER_UPTIME_FILE:-/proc/uptime}"
 
   RUNNER_FLAVOR="${RUNNER_FLAVOR:-}"
   RUNNER_SLICE="${RUNNER_SLICE:-}"
@@ -119,6 +121,7 @@ load_host_env() {
   RUNNER_WORKER_PATTERN="${RUNNER_WORKER_PATTERN:-}"
   RUNNER_WORK_POLICY="${RUNNER_WORK_POLICY:-wipe}"
   RUNNER_HOME_KEEP="${RUNNER_HOME_KEEP:-}"
+  RUNNER_HOME_SEED="${RUNNER_HOME_SEED:-}"
   RUNNER_OLD_USERS="${RUNNER_OLD_USERS:-}"
   # No default, on purpose: see runner_trusted.
   RUNNER_TRUST="${RUNNER_TRUST:-}"
@@ -130,6 +133,9 @@ load_host_env() {
   [[ "${RUNNER_STALE_DAYS:-}" =~ ^[1-9][0-9]*$ ]] || RUNNER_STALE_DAYS=7
   [[ "${RUNNER_DRAIN_TIMEOUT:-}" =~ ^(0|[1-9][0-9]*)$ ]] || RUNNER_DRAIN_TIMEOUT=1800
   [[ "${RUNNER_HEAVY_RUNNERS:-}" =~ ^(0|[1-9][0-9]*)$ ]] || RUNNER_HEAVY_RUNNERS=1
+  # Written only on a host with runner_places: 0 is a host without them.
+  [[ "${RUNNER_PLACES:-}" =~ ^(0|[1-9][0-9]*)$ ]] || RUNNER_PLACES=0
+  [[ "${RUNNER_PLACE_TURN:-}" =~ ^(0|[1-9][0-9]*)$ ]] || RUNNER_PLACE_TURN=5
 
   [[ -n "${RUNNER_USER_PREFIX:-}" && -n "${RUNNER_BASE:-}" && -n "${RUNNER_UNIT:-}" ]]
 }
@@ -223,6 +229,30 @@ read_untrusted() {
   fi
 }
 
+# seed_path <source> <destination> <user> <home> - copies one runner_home_seed
+# source into a runner home that does not have it yet: a converge (seed.yaml),
+# and gha-reset into a new home. Read as root, written as the runner user: the
+# home is job-writable, so a job can plant a symlink on the way to the
+# destination, and as the runner user the most that link can make the copy reach
+# is what the job could write itself.
+seed_path() (
+  src="$1" dest="$2" user="$3" home="$4"
+  as_user() {
+    setpriv --reuid="$user" --regid="$user" --init-groups -- \
+      env -i HOME="$home" PATH=/usr/bin:/bin LC_ALL=C "$@"
+  }
+  set -o pipefail
+  as_user mkdir -p -- "$(dirname -- "$dest")" || exit 1
+  if [[ -d "$src" ]]; then
+    as_user mkdir -- "$dest" || exit 1
+    tar -C "$src" -cf - . | as_user tar -C "$dest" --no-same-owner -xpf -
+  else
+    mode=$(stat -c %a -- "$src") || exit 1
+    # shellcheck disable=SC2016 # the inner sh expands its own arguments
+    as_user sh -c 'umask 077; cat > "$1" && chmod "$2" "$1"' seed "$dest" "$mode" < "$src"
+  fi
+)
+
 # ---------------------------------------------------------------------------
 # instances and their state
 # ---------------------------------------------------------------------------
@@ -284,6 +314,17 @@ unit_prop() {
   local v
   v=$(systemctl show -p "$2" --value "$(unit_of "$1")" 2>/dev/null) || v="?"
   printf '%s\n' "$v"
+}
+
+# outdated <unit> <file or directory>... - was any of these files put there after
+# the unit last started? What a converge noted as changed is lost when it stops
+# before it acts on it; this is not. By the time of the inode, which a rename
+# into place sets as well. 1 also when systemd does not say.
+outdated() {
+  local at
+  at=$(systemctl show -p InactiveExitTimestamp --value --timestamp=us+utc "$1" 2>/dev/null) || return 1
+  [[ "$at" == *[0-9]* ]] || return 1
+  [[ -n "$(find "${@:2}" -type f -newerct "$at" -print -quit 2>/dev/null)" ]]
 }
 
 # Does what systemd reports describe a runner between jobs, rather than a
@@ -379,3 +420,96 @@ wait_out_backoff() {
   fi
   return 0
 }
+
+# ===========================================================================
+# PLACES - several organisations, one number of jobs at a time
+#
+# A place is the right to run one job. With runner_places: P, every
+# registration has one runner in each of the P places, all of them waiting for
+# work, and as soon as one gets a job the others of its place leave the queue
+# until that job ends. One root service, <sbin>-places, decides: it looks for
+# the workers in the units' cgroups each second and is the only writer of the
+# state below. Everything else only reads it, through these functions.
+#
+#   places/<p>     root-only. One line, "<door> <holder> <invocation> <start>
+#                  <since> <last> <until>": the door is closed while a job's
+#                  worker exists in the place; the holder is the runner whose job may
+#                  work (0 for none), told apart from its next cycle by its unit's
+#                  InvocationID and from another job by its worker's start time;
+#                  the last holder may not register before <until>.
+#   places.alive   when the service last looked, in seconds of uptime
+#   <n>.place      what runner n itself may know, readable by its user alone:
+#                  "mine <invocation>", "taken" or "free". Never by whom: the
+#                  other runners of a place are other organisations'.
+#   <n>.rest       runner n's unit is up and registers nowhere, because its
+#                  place is taken
+#   <n>.gone       "<registration id> <invocation> <asked|gone|done>": the service
+#                  is about to delete that registration, or has, and the listener
+#                  that ran in that invocation is still to be restarted, or is not
+#
+# Every time is uptime, not the clock: a clock that jumps must neither free a
+# place nor make a live service look dead.
+#
+# A service that does not answer for PLACES_STALE seconds has no say any more:
+# resting runners register again and waiting jobs start. Two jobs beside each
+# other under the memory cap are better than a job that waits for ever.
+# ===========================================================================
+PLACES_STALE=30
+UPTIME=0
+PL_DOOR="open"; PL_HOLDER=0; PL_INV="-"; PL_START=0; PL_SINCE=0; PL_LAST=0; PL_UNTIL=0
+
+# read_uptime -> UPTIME, whole seconds. No process: the service asks each second.
+read_uptime() {
+  local up
+  IFS=. read -r up _ < "${RUNNER_UPTIME_FILE:-/proc/uptime}" || return 1
+  UPTIME="$up"
+}
+
+places_on() { (( ${RUNNER_PLACES:-0} > 0 )); }
+
+# place_of <n> -> runner n's place: 1..P for the main registration's runners,
+# and again 1..P for each further one's
+place_of() { printf '%s\n' "$(( ($1 - 1) % RUNNER_PLACES + 1 ))"; }
+
+# places_alive -> 0 while the service answers
+places_alive() {
+  local beat=""
+  places_on || return 1
+  { read -r beat < "$(run_dir)/places.alive"; } 2>/dev/null || return 1
+  [[ "$beat" =~ ^[0-9]+$ ]] || return 1
+  read_uptime || return 1
+  (( UPTIME - 10#$beat <= PLACES_STALE ))
+}
+
+# read_place <p> -> the PL_* above, a free place when nothing is recorded; root
+read_place() {
+  local door="" holder="" inv="" start="" since="" last="" until=""
+  { read -r door holder inv start since last until < "$(run_dir)/places/$1"; } 2>/dev/null || true
+  PL_DOOR="open"; PL_HOLDER=0; PL_INV="-"; PL_START=0; PL_SINCE=0; PL_LAST=0; PL_UNTIL=0
+  [[ "$door" == "open" || "$door" == "closed" ]] || return 0
+  [[ "${holder} ${start} ${since} ${last} ${until}" =~ ^[0-9]+(\ [0-9]+){4}$ ]] || return 0
+  # shellcheck disable=SC2034  # read by the scripts that source this file
+  PL_DOOR="$door" PL_HOLDER="$holder" PL_INV="$inv" PL_START="$start" PL_SINCE="$since" PL_LAST="$last" PL_UNTIL="$until"
+}
+
+# place_taken <n> -> 0 when runner n must rest: somebody else's job is in its
+# place, and the service that says so is alive. Root only.
+place_taken() {
+  places_alive || return 1
+  read_place "$(place_of "$1")"
+  [[ "$PL_DOOR" == "closed" && "$PL_HOLDER" != "$1" ]]
+}
+
+# read_own_place <n> -> OWN_PLACE and OWN_INVOCATION, from the file its own user may read
+OWN_PLACE=""; OWN_INVOCATION=""
+# shellcheck disable=SC2034  # read by the scripts that source this file
+read_own_place() {
+  OWN_PLACE=""; OWN_INVOCATION=""
+  { read -r OWN_PLACE OWN_INVOCATION < "$(run_dir)/$1.place"; } 2>/dev/null || true
+}
+
+# A cycle that only rests is decided once, by whichever ExecStartPre step first
+# sees the place taken, and stands until the unit stops: gha-jitconfig then
+# never registers in a cycle whose disk guard did nothing.
+runner_rests() { [[ -e "$(run_dir)/$1.rest" ]]; }
+mark_resting() { ensure_run_dir; (umask 022; : > "$(run_dir)/$1.rest"); }
