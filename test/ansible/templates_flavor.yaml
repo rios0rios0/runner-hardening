@@ -222,7 +222,7 @@
       - ['no ManagedOOM policy anywhere outside comments', "{{ _all.splitlines() | select('match', '^[^#]*ManagedOOM') | list | length == 0 }}"]
       - ['nothing is left unrendered', "{{ _all is not search('[{][{%#]|[%#}][}]') }}"]
       - ['every rendered file ends with a newline', "{{ _files.values() | reject('match', '(?s).*\\n$') | list | length == 0 }}"]
-      - ['the slice caps every runner together at the aggregate', "{{ 'MemoryMax=6612M' in _files['runner.slice'].splitlines() and 'MemoryAccounting=yes' in _files['runner.slice'].splitlines() }}"]
+      - ['the slice caps every runner together at the aggregate', "{{ 'MemoryMax=6612M' in _files['runner.slice'].splitlines() and 'MemoryAccounting=yes' in _files['runner.slice'].splitlines() and 'CPUWeight=100' in _files['runner.slice'].splitlines() and 'CPUAccounting' not in (_files['runner.slice'].splitlines() | reject('match', '^#') | join(' ')) }}"]
       - ['every runner runs in its own user slice, beside its containers, and none in the old runner slice', "{{ _drop1 | select('match', '^Slice=') | list == ['Slice=user-1001.slice'] and _drop2 | select('match', '^Slice=') | list == ['Slice=user-1002.slice'] and _dropu | select('match', '^Slice=') | list == ['Slice=user-1002.slice'] }}"]
       - ['user.slice caps all of CI at the aggregate, under the managed header', "{{ _files['user-aggregate.conf'].splitlines() | reject('match', '^(#|$)') | list == ['[Slice]', 'MemoryAccounting=yes', 'MemoryMax=6612M'] and _files['user-aggregate.conf'].splitlines()[0] == '# ' ~ _runner_host_managed }}"]
       - ['the cap on all of CI is a user.slice drop-in named after the flavour', "{{ _runner_host_aggregate_dropin == '/etc/systemd/system/user.slice.d/10-' ~ runner_sbin_prefix ~ '-aggregate.conf' }}"]

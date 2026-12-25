@@ -56,10 +56,6 @@
 - name: 'Check the further registrations'
   ansible.builtin.import_tasks: 'registrations.yaml'
 
-- name: 'Check that the places hide no settings of your own'
-  ansible.builtin.include_tasks: 'operator_env.yaml'
-  when: "runner_places_resolved | int > 0"
-
 - name: 'Check and store the admin PAT'
   ansible.builtin.import_tasks: 'credentials.yaml'
 

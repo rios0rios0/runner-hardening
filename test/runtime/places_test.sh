@@ -913,6 +913,9 @@ it_names_no_organisation_on_a_command_line() {
     gh_list_runners() { GH_RUNNERS_PATH=$(gh_runners_path); GH_RUNNERS='[{"id":7,"name":"build-01-2-1000000000","status":"offline"}]'; }
     vendor_verify; vendor_reap; vendor_janitor; vendor_diagnose; vendor_diagnose 2
   ) >/dev/null 2>&1
+  # as every converge does; the runners are younger than any file, so all stay up
+  for n in 1 2 3; do echo 'Thu 2099-01-01 00:00:00.000000 UTC' > "$BOX/state/props/$(unit "$n").InactiveExitTimestamp"; done
+  ( . "${HOST_FILES}/runner-admin.sh"; require_root() { :; }; main restart-idle --outdated ) >/dev/null 2>&1
   api=$(api); args=$(cat "$BOX/state/args.log")
   # Not what this test itself does with the files of its GitHub.
   found=$(grep -vF "$BOX/state/" <<<"$args" | grep -iE 'your-org|second-org|third-org' | sort -u)
@@ -925,6 +928,7 @@ it_names_no_organisation_on_a_command_line() {
   done
   assert_contains "should have seen curl's arguments" "$args" "curl --config"
   assert_contains "should have seen the logger's" "$args" "logger -t"
+  assert_contains "should have seen the look at the registrations' files" "$(grep '^find ' <<<"$args")" "/registrations -type f"
   assert_contains "should have named one in the journal" "$(cat "$BOX/state/journal.log")" "second-org"
   assert_eq "should name no organisation in an argument" "" "$found"
   assert_not_contains "should have no token in one" "$args" "fixture-token"

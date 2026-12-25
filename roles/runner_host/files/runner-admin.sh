@@ -896,14 +896,16 @@ mode_undrain() {
 # ===========================================================================
 # runner_outdated <n> - has the runner's unit, or anything it reads when it
 # starts, been replaced since it did? Not the PATs, which are read for each
-# request, nor what is in the runner's own tree, which its jobs write.
+# request, nor what is in the runner's own tree, which its jobs write. The
+# registrations by their directory: a file's name holds an organisation's, and
+# any job can read the arguments of find.
 runner_outdated() {
   local s="/usr/local/sbin/${RUNNER_SBIN_PREFIX}" lib="${RUNNER_LIB_DIR:-/usr/local/lib/runner-hardening}"
   outdated "$(unit_of "$1")" "${RUNNER_HOST_ENV:-/etc/runner-hardening/host.env}" \
     "${RUNNER_SYSTEMD_DIR:-/etc/systemd/system}/${RUNNER_UNIT}@.service" "$(dropin_dir "$1")" \
     "/etc/runner-hardening/$(runner_user "$1").env" "${lib}/lib.sh" "${lib}/vendor.sh" \
     /usr/local/libexec/runner-hardening "${s}-diskguard" "${s}-jitconfig" "${s}-jitreap" "${s}-reset" "${s}-cycle" \
-    "${RUNNER_CONFIG_DIR}/env" "${RUNNER_CONFIG_DIR}"/registrations/*.env "${RUNNER_CONFIG_DIR}/registrations/main"
+    "${RUNNER_CONFIG_DIR}/env" "${RUNNER_CONFIG_DIR}/registrations"
 }
 
 mode_restart_idle() {

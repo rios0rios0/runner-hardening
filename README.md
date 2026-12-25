@@ -441,8 +441,8 @@ Leave `runner_count` out: it follows from the places.
 - **API calls:** two more for each job and each other organisation, a deletion
   and a registration. A user's tokens share
   [5,000 an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
-- **Your own lines in a runner's `.env` are refused**, because a root-owned file
-  that names the hook is mounted over it. Put them in a drop-in such as
+- **Your own variables do not go in a runner's `.env`**: every converge writes
+  that file anew, with places or without. Put them in a drop-in such as
   `/etc/systemd/system/gha-runner@.service.d/50-env.conf`, as `Environment=`.
 
 What it does not do: a job that tampers with its own runner's tree can skip its

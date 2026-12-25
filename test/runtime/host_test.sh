@@ -1180,7 +1180,7 @@ it_restarts_the_idle_runners_that_a_stopped_converge_left() {
   # given runners that listen since before a new host.env (1), since before their
   # own drop-in (2) and after both (3), one of the first kind that has a job (4),
   # and one of which systemd does not say since when (5)
-  local n out; new_box
+  local n out got=""; new_box
   for n in 1 2 3 4 5; do unit_state "gha-runner@${n}.service" active running; done
   set_busy gha4
   since() { echo "$2" > "$BOX/state/props/gha-runner@$1.service.InactiveExitTimestamp"; }
@@ -1194,6 +1194,19 @@ it_restarts_the_idle_runners_that_a_stopped_converge_left() {
 
   # then it restarts these, and nothing on a host where all are up to date
   assert_eq "should restart what is older, unless it works" $'restarted 1\nrestarted 2' "$out"
+
+  # when a further registration's PAT arrives after the runners started, and then
+  # its other settings
+  for n in .second-org.pat.new second-org.pat second-org.env main; do
+    rm -rf "$BOX/etc/github-runner/registrations"; mkdir -p "$BOX/etc/github-runner/registrations"
+    since 3 "$(systemd_now)"; read -rt 0.05 <> <(:); : > "$BOX/etc/github-runner/registrations/$n"
+    got+="$(admin_probe 'load_host_env; eval "$(declare -f outdated | sed "1s/^/real_/")"
+      outdated() { local a=() f; for f in "$@"; do [[ "$f" == /usr/local/* || "$f" == /etc/* ]] || a+=("$f"); done; real_outdated "${a[@]}"; }
+      runner_outdated 3 && echo old || echo new' 2>/dev/null) "
+  done
+
+  # then only the settings count, because every request reads the PAT anew
+  assert_eq "should count its settings and not its PAT" "new new old old " "$got"
 }
 it_restarts_the_idle_runners_that_a_stopped_converge_left
 

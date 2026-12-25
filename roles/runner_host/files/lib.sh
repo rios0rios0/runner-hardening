@@ -319,12 +319,13 @@ unit_prop() {
 # outdated <unit> <file or directory>... - was any of these files put there after
 # the unit last started? What a converge noted as changed is lost when it stops
 # before it acts on it; this is not. By the time of the inode, which a rename
-# into place sets as well. 1 also when systemd does not say.
+# into place sets as well. 1 also when systemd does not say. A PAT does not count:
+# each request reads it anew.
 outdated() {
   local at
   at=$(systemctl show -p InactiveExitTimestamp --value --timestamp=us+utc "$1" 2>/dev/null) || return 1
   [[ "$at" == *[0-9]* ]] || return 1
-  [[ -n "$(find "${@:2}" -type f -newerct "$at" -print -quit 2>/dev/null)" ]]
+  [[ -n "$(find "${@:2}" -type f ! -name '*.pat' ! -name '*.pat.new' -newerct "$at" -print -quit 2>/dev/null)" ]]
 }
 
 # Does what systemd reports describe a runner between jobs, rather than a

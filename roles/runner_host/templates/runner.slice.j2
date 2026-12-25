@@ -13,7 +13,8 @@ Before=slices.target
 # slice is empty; a later release removes it.
 MemoryAccounting=yes
 MemoryMax={{ runner_rp_aggregate }}M
-CPUAccounting=yes
+# No CPUAccounting=: with cgroup v2 it does nothing since systemd 240, and since
+# 258 it is a warning. CPUWeight= is what turns the CPU controller on.
 CPUWeight=100
 IOAccounting=yes
 IOWeight=100
