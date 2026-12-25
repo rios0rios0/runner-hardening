@@ -300,6 +300,9 @@ echo; echo "a runner that worked for another organisation"
 echo 'not of any runner' > "$CANARY"
 leave 1 1; leave 2 3
 systemctl stop "$(unit 2)"
+# gha-reset deletes the runner's own journal too, so the checks at the end read
+# here what it logged until now.
+emptied_log=$(journal 2)
 others=$(left 1); before=$(left 2)
 same "should have six segments, three queues and three semaphore sets to remove" "6 3 3" \
   "$(for k in shm msg sem; do grep -c "^$k\$" <<<"$before"; done | paste -sd' ')"
@@ -351,13 +354,13 @@ if give second-org 2; then check "should work after that" 40 says 2 "JOB $JOB EN
 
 echo; echo "over all of it"
 # Every start and end of a job, in the order of their time.
-events=$({ journal 1; journal 2; } | grep -E '^JOB [0-9]+ (START|END) ' | sort -k4,4n)
+events=$({ journal 1; echo "$emptied_log"; journal 2; } | grep -E '^JOB [0-9]+ (START|END) ' | sort -u | sort -k4,4n)
 overlap=$(awk '$3 == "START" { if (open) print open, $2; open = $2 } $3 == "END" { open = "" }' <<<"$events")
 if [[ -z "$overlap" ]]; then ok "should never run two jobs beside each other"; else fail "should never run two jobs beside each other" "$overlap"; fi
 ends=$(grep -c ' END ' <<<"$events")
 if [[ "$ends" == "$GIVEN" ]]; then ok "should finish every job it was given (${GIVEN})"; else fail "should finish every job it was given" "${ends} of ${GIVEN}"; fi
 if [[ ! -e "$D/wrong-token" ]]; then ok "should use each token at its own organisation only"; else fail "should use each token at its own organisation only" "$(sort "$D/wrong-token" | uniq -c)"; fi
-if ! says 1 second-org && ! says 2 your-org; then ok "should name no organisation to another"; else fail "should name no organisation to another" "a unit's log has the other name"; fi
+if ! says 1 second-org && ! says 2 your-org && ! grep -qF your-org <<<"$emptied_log"; then ok "should name no organisation to another"; else fail "should name no organisation to another" "a unit's log has the other name"; fi
 
 systemctl stop "$(unit 1)" "$(unit 2)"
 rm -f /usr/local/bin/curl
