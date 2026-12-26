@@ -11,10 +11,6 @@
 - name: 'Install the places'
   when: "runner_places_resolved | int > 0"
   block:
-    - name: 'Look up the runner users for their environment'
-      ansible.builtin.getent:
-        database: 'passwd'
-
     # What trees.yaml writes to a tree's own .env, and the hook. That file is
     # the runner user's, so a job could take the hook out of it; this one is
     # root's, and the drop-in mounts it read-only over the other.
@@ -30,7 +26,7 @@
         group: "{{ runner_user_prefix }}{{ item }}"
         mode: '0640'
       vars:
-        _runner_github_uid: "{{ ansible_facts['getent_passwd'][runner_user_prefix ~ item][1] }}"
+        _runner_github_uid: "{{ _runner_host_uids[item | string] }}"
       loop: "{{ runner_instances }}"
       notify: 'Restart idle runners'
 

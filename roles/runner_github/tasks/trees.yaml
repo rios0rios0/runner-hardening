@@ -91,10 +91,6 @@
     loop_var: '_runner_github_n'
   when: "not ansible_check_mode"
 
-- name: 'Look up the runner users'
-  ansible.builtin.getent:
-    database: 'passwd'
-
 - name: 'Keep each tree private to its runner user'
   ansible.builtin.file:
     path: "{{ runner_base_dir }}/{{ item }}"
@@ -136,7 +132,7 @@
     mode: '0600'
   diff: false
   vars:
-    _runner_github_uid: "{{ ansible_facts['getent_passwd'][runner_user_prefix ~ item][1] }}"
+    _runner_github_uid: "{{ _runner_host_uids[item | string] }}"
   loop: "{{ runner_instances }}"
   notify: 'Restart idle runners'
 

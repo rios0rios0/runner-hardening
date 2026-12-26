@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed a dry run (`--check`) that ended with an error on a host without all of its runners yet, such as a fresh one, one whose `runner_count` grows or one that gets `runner_places`: two steps asked for the uid of a user that only a real converge creates'
+time: '2026-12-26T16:12:00.000000000Z'
