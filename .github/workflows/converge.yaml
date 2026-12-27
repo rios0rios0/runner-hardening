@@ -214,6 +214,36 @@ jobs:
           EOF
           cat "$inv/hosts.yaml"
 
+      # The README promises both: a dry run ends on a host without one runner
+      # user, where every step that asks for a uid or a path meets what only a
+      # real converge creates, and it leaves the host as it was. The second one
+      # gives the host places, whose files name the same users.
+      - name: 'Dry run on a host without runners'
+        shell: 'bash'
+        env:
+          PLAYBOOK: "${{ matrix.playbook }}"
+          FLAVOR: "${{ matrix.flavor }}"
+          PREFIX: "${{ matrix.prefix }}"
+          RUNNER_GITHUB_PAT: 'fixture-token-placeholder'
+          RUNNER_GITHUB_SECOND_PAT: 'fixture-token-placeholder-second'
+        run: |
+          ansible-playbook -c local -i "$RUNNER_TEMP/inventory/hosts.yaml" "$PLAYBOOK" --check --diff 2>&1 \
+            | tee "$RUNNER_TEMP/logs/dry-run-1.log"
+          if [[ "$FLAVOR" == 'github' ]]; then
+            cp -r "$RUNNER_TEMP/inventory" "$RUNNER_TEMP/inventory-places"
+            vars="$RUNNER_TEMP/inventory-places/group_vars"
+            sed -i -e 's/^runner_count: 2$/runner_places: 1/' \
+                   -e 's/^runner_memory_limits: .*/runner_memory_limits: {1: 3072}/' "$vars/runner_hosts.yaml"
+            sed -i '/^    runners: \[2\]$/d' "$vars/github_runners.yaml"
+            ansible-playbook -c local -i "$RUNNER_TEMP/inventory-places/hosts.yaml" "$PLAYBOOK" --check --diff 2>&1 \
+              | tee "$RUNNER_TEMP/logs/dry-run-2.log"
+          fi
+          left=$(getent passwd | grep -E "^${PREFIX}[0-9]+:" || true)
+          if [[ -n "$left" ]] || sudo test -e /etc/runner-hardening; then
+            echo "::error::a dry run left something behind: ${left:-/etc/runner-hardening}"
+            exit 1
+          fi
+
       - name: 'Converge'
         shell: 'bash'
         env:
