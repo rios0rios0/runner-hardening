@@ -76,6 +76,10 @@ runner_disk_hard_pct: 90
 # A cache entry no job has read in this many days is the first to go.
 runner_stale_days: 7
 
+# An entry of Go's build cache no job has used in this many days goes next, if
+# the disk is still past soft.
+runner_go_cache_days: 2
+
 # Extra $HOME-relative paths a home reset must keep. Not the one of a runner that
 # changes organisation, which keeps nothing.
 runner_home_keep_extra: []

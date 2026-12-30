@@ -103,6 +103,7 @@
         runner_disk_soft_pct: 75
         runner_disk_hard_pct: 90
         runner_stale_days: 7
+        runner_go_cache_days: 2
         runner_drain_timeout: 1800
         runner_home_keep_extra: []
         runner_home_seed: {}

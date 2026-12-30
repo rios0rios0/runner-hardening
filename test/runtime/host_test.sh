@@ -607,6 +607,7 @@ steps_probe() {
     evict_stale_work()   { took stalework; }
     evict_stale_tools()  { took tools; }
     evict_stale_home()   { took home; }
+    evict_stale_go_builds() { took gocache; }
     drop_build_dirs()    { took builds; }
     drop_task_cache()    { took tasks; }
     prune_docker()       { took docker; }
@@ -634,7 +635,7 @@ it_escalates_cheapest_loss_first_while_the_disk_stays_full() {
 
   # then every step runs, in the order that loses the least warm cache first
   assert_eq "should escalate one step at a time, cheapest loss first" \
-    "work tools home docker wipe reset" "$got"
+    "work tools home gocache docker wipe reset" "$got"
 }
 it_escalates_cheapest_loss_first_while_the_disk_stays_full
 
@@ -647,6 +648,167 @@ it_does_nothing_below_the_threshold() {
   assert_eq "should take no step below the soft threshold" "" "$got"
 }
 it_does_nothing_below_the_threshold
+
+# go_cache - a Go build cache in runner 1's home as Go lays it out, G its path.
+# A name that starts with 0a was used 49.5 hours ago, one that starts with 0b
+# 48.5 hours ago, which is still two days for Go: it sets the time of an entry
+# at most once an hour.
+go_cache() {
+  G="${H}/.cache/go-build"
+  put "${G}/0a/0a1-a"; put "${G}/0a/0a2-d"
+  put "${G}/0a/0a3-d/tool"                               # an executable: a folder
+  put "${G}/0b/0b1-a"; put "${G}/0b/0b2-d"; put "${G}/0b/0b3-d/tool-d"
+  put "${G}/ff/ff1-a"; put "${G}/ff/ff2-d"               # used now
+  put "${G}/0a/other"; put "${G}/README"; put "${G}/trim.txt"; put "${G}/testexpire.txt"
+  put "${G}/fuzz/example.com/x-a"; put "${G}/fuzz/x-d"; put "${G}/x-a"
+  touch -d '90 days ago' "${G}/0a/other" "${G}/0b/0b3-d/tool-d" "${G}"/{README,trim.txt,testexpire.txt,x-a} \
+    "${G}/fuzz/example.com/x-a" "${G}/fuzz/x-d" "${G}/fuzz/example.com"
+  touch -d '2970 minutes ago' "${G}"/0a/0a*
+  touch -a "${G}"/0a/0a*                                 # read now, which is no use to Go
+  touch -d '2910 minutes ago' "${G}"/0b/0b*
+}
+
+it_trims_the_go_build_cache_entry_by_entry() {
+  # given a Go build cache in daily use, most of it old
+  fresh_runner
+  local G; go_cache
+
+  # when the step runs
+  guard_probe 'evict_stale_go_builds' >/dev/null
+
+  # then only the entries that no job used in two days are gone
+  assert_eq "should delete the Go cache entries unused for two days, an executable's folder whole" \
+    "other" "$(ls -A "${G}/0a")"
+  assert_eq "should keep a Go cache entry until two days and Go's hour are over" \
+    "0b1-a 0b2-d 0b3-d" "$(cd "${G}/0b" && echo *)"
+  assert_eq "should judge an executable by its folder, not by the file in it" "yes" "$(exists "${G}/0b/0b3-d/tool-d")"
+  assert_eq "should keep the Go cache entries in use" "ff1-a ff2-d" "$(cd "${G}/ff" && echo *)"
+  assert_eq "should keep the loose files of the Go cache" \
+    "README testexpire.txt trim.txt x-a" "$(cd "$G" && LC_ALL=C find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | xargs)"
+  assert_eq "should keep what Go keeps for fuzzing" \
+    "yes yes" "$(exists "${G}/fuzz/example.com/x-a") $(exists "${G}/fuzz/x-d")"
+  assert_eq "should delete as the runner's user, with one find" \
+    "1" "$(grep -c '^1 find .*-delete' "$BOX/state/as_runner.log")"
+}
+it_trims_the_go_build_cache_entry_by_entry
+
+it_trims_the_go_build_cache_after_the_days_host_env_names() {
+  # given a host that keeps a Go cache entry for three days, and one whose
+  # host.env has a number the guard cannot use
+  local G three zero
+  fresh_runner RUNNER_GO_CACHE_DAYS=3; go_cache
+  guard_probe 'evict_stale_go_builds' >/dev/null
+  three=$(exists "${G}/0a/0a1-a")
+  fresh_runner RUNNER_GO_CACHE_DAYS=0; go_cache
+
+  # when the step runs
+  guard_probe 'evict_stale_go_builds' >/dev/null
+  zero="$(exists "${G}/0a/0a1-a") $(exists "${G}/ff/ff1-a")"
+
+  # then the first keeps what is two days old, and the second takes the default
+  assert_eq "should keep a Go cache entry for as many days as host.env says" "yes" "$three"
+  assert_eq "should take two days when host.env names none" "no yes" "$zero"
+}
+it_trims_the_go_build_cache_after_the_days_host_env_names
+
+it_never_trims_the_go_build_cache_through_a_link() {
+  # given old entries outside, and links to them in each place the step looks:
+  # an entry, one of the 256 folders, a file in an executable's folder,
+  # go-build itself, and the .cache above it
+  local G p inside outside="${BOX}/outside"
+  local -A behind=()
+  outside_cache() {
+    put "${outside}/go-build/0c/0c1-a"; put "${outside}/go-build/0c/0c2-d/tool"
+    touch -d '90 days ago' "${outside}"/go-build/0c/0c*
+  }
+  outside_left() { echo "$(exists "${outside}/go-build/0c/0c1-a") $(exists "${outside}/go-build/0c/0c2-d/tool")"; }
+  fresh_runner; go_cache; outside_cache
+  ln -s "${outside}/go-build/0c/0c1-a" "${G}/0a/0a4-a"
+  ln -s "${outside}/go-build/0c/0c2-d" "${G}/0a/0a5-d"
+  ln -s "${outside}/go-build/0c" "${G}/0c"
+  ln -s "${outside}/go-build/0c" "${G}/0a/0a3-d/link"
+  touch -h -d '90 days ago' "${G}"/0a/0a[45]-*
+  touch -d '90 days ago' "${G}/0a/0a3-d"
+
+  # when the step runs on each
+  guard_probe 'evict_stale_go_builds' >/dev/null
+  inside="$(exists "${G}/0a/0a3-d") $(outside_left)"
+  for p in .cache/go-build .cache; do
+    fresh_runner; outside_cache
+    mkdir -p "$(dirname "${H}/${p}")"
+    if [[ "$p" == .cache ]]; then ln -s "$outside" "${H}/${p}"; else ln -s "${outside}/go-build" "${H}/${p}"; fi
+    guard_probe 'evict_stale_go_builds' >/dev/null
+    behind[$p]=$(outside_left)
+  done
+
+  # then what a link points to stays, and an old executable's folder goes with
+  # the link in it
+  assert_eq "should not delete through a link in the Go cache" "no yes yes" "$inside"
+  assert_eq "should not trim a Go cache behind a linked go-build" "yes yes" "${behind[.cache/go-build]}"
+  assert_eq "should not trim a Go cache behind a linked .cache" "yes yes" "${behind[.cache]}"
+}
+it_never_trims_the_go_build_cache_through_a_link
+
+it_leaves_a_go_build_cache_on_another_disk_or_on_the_keep_list() {
+  # given a Go cache on another disk than the home, and one the operator keeps
+  local G disk keep above fuzz
+  fresh_runner; go_cache
+  guard_probe 'stat() { if [[ "$*" == *go-build ]]; then echo 2; else echo 1; fi; }; evict_stale_go_builds' >/dev/null
+  disk=$(exists "${G}/0a/0a1-a")
+  fresh_runner RUNNER_HOME_KEEP=".cache/go-build/"; go_cache
+
+  # when the step runs
+  guard_probe 'evict_stale_go_builds' >/dev/null
+  keep=$(exists "${G}/0a/0a1-a")
+  fresh_runner RUNNER_HOME_KEEP=".cache"; go_cache
+  guard_probe 'evict_stale_go_builds' >/dev/null
+  above=$(exists "${G}/0a/0a1-a")
+  fresh_runner RUNNER_HOME_KEEP=".cache/go-build/fuzz"; go_cache
+  guard_probe 'evict_stale_go_builds' >/dev/null
+  fuzz="$(exists "${G}/0a/0a1-a") $(exists "${G}/fuzz/x-d")"
+
+  # then none of them loses an entry, and one that is kept only in part loses
+  # its old ones
+  assert_eq "should leave a Go cache on another disk, which frees nothing here" "yes" "$disk"
+  assert_eq "should leave a Go cache the operator chose to keep" "yes" "$keep"
+  assert_eq "should leave a Go cache in a .cache the operator chose to keep" "yes" "$above"
+  assert_eq "should still trim a Go cache of which the operator keeps only the fuzz folder" "no yes" "$fuzz"
+}
+it_leaves_a_go_build_cache_on_another_disk_or_on_the_keep_list
+
+it_goes_no_further_once_the_go_build_cache_was_enough() {
+  # given a disk that is full until the old entries of the Go cache are gone
+  local G out
+  fresh_runner; go_cache
+  put "${TC}/node/22.0.0/x64/bin/node"
+  put "${H}/.npm/_cacache/index"
+
+  # when the guard runs before the next job
+  out=$(guard_main "use_pct()  { if [[ -e '${G}/0a/0a1-a' ]]; then echo 90; else echo 60; fi; }
+                    avail_mb() { if [[ -e '${G}/0a/0a1-a' ]]; then echo 1000; else echo 1500; fi; }")
+
+  # then it says what the step freed, and every costlier cache stays
+  assert_contains "should say what the Go cache freed" "$out" "evict stale go builds: freed 500 MB, disk now 60%"
+  assert_not_contains "should not prune Docker once the Go cache was enough" "$out" "prune docker"
+  assert_eq "should keep the tool cache, the home and the Go entries in use" "yes yes yes" \
+    "$(exists "${TC}/node/22.0.0") $(exists "${H}/.npm") $(exists "${G}/ff/ff1-a")"
+}
+it_goes_no_further_once_the_go_build_cache_was_enough
+
+it_keeps_the_go_build_cache_when_a_cheaper_step_was_enough() {
+  # given a disk that is full until a stale cache of another tool is gone
+  local G out
+  fresh_runner; go_cache
+  put "${H}/.cache/pip/wheel" 30
+
+  # when the guard runs before the next job
+  out=$(guard_main "use_pct() { if [[ -e '${H}/.cache/pip' ]]; then echo 90; else echo 60; fi; }")
+
+  # then the Go cache is whole, old entries too
+  assert_contains "should free the stale cache first" "$out" "evict stale home: freed"
+  assert_eq "should not trim the Go cache on a disk under the threshold" "yes" "$(exists "${G}/0a/0a1-a")"
+}
+it_keeps_the_go_build_cache_when_a_cheaper_step_was_enough
 
 it_leaves_every_cache_alone_on_a_disk_with_room() {
   # given a trusted runner with stale caches and a leftover workspace, on a
@@ -717,6 +879,23 @@ it_takes_a_trust_level_it_does_not_know_as_untrusted() {
   assert_eq "should reset a runner whose trust level is not exactly internal" "no" "$(exists "${H}/.gitconfig")"
 }
 it_takes_a_trust_level_it_does_not_know_as_untrusted
+
+it_resets_an_untrusted_runner_beside_an_older_library() {
+  # given an untrusted runner, and an older lib.sh beside this guard, which sets
+  # no default for a setting that host.env does not name
+  fresh_runner RUNNER_TRUST=untrusted
+  put "${H}/.gitconfig"
+
+  # when the guard readies it for its next job
+  guard_main 'use_pct() { echo 10; }
+              eval "newer_$(declare -f load_host_env)"
+              load_host_env() { newer_load_host_env && unset RUNNER_GO_CACHE_DAYS; }' >/dev/null 2>&1
+
+  # then it is reset all the same
+  assert_eq "should reset an untrusted runner beside a library that does not know a setting" \
+    "no" "$(exists "${H}/.gitconfig")"
+}
+it_resets_an_untrusted_runner_beside_an_older_library
 
 # daemon_unit - runner 1's rootless daemon unit and the link that enables it,
 # as dockerd-rootless-setuptool.sh leaves them; UNIT and REF name the unit and
@@ -953,7 +1132,7 @@ it_escalates_an_lru_runner_through_its_work_dir_cheapest_loss_first() {
   # then there is no leftover step, the work dir goes stale entry by stale
   # entry with the other caches, and whole only before images and toolchains
   assert_eq "should escalate an lru runner without a leftover step" \
-    "stalework tools home builds tasks docker wipe reset" "$got"
+    "stalework tools home gocache builds tasks docker wipe reset" "$got"
 }
 it_escalates_an_lru_runner_through_its_work_dir_cheapest_loss_first
 
