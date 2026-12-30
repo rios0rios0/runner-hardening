@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
+### Added
+
+- added `runner_github_more_registrations`, which gives chosen runners of each host to a further organisation or repository with that organisation's own admin PAT, so a company with two organisations can build on the same hosts; `gha-jitconfig`, `gha-jitreap`, the janitor and `gha-admin verify`, `diagnose` and `reap` each use the registration and PAT of the runner at hand, and `playbooks/rotate_github_pat.yaml` takes `runner_github_rotate_registration` to rotate one of those PATs
+- added `runner_memory_limits`, a map from a runner number to MB that holds that runner and its containers to a memory limit of its own, below `runner_slice_ceiling`, its guaranteed share and the `CODEQL_RAM` its jobs see, so a runner added to a host never takes the memory of the others; the runners without a limit share what it gives up
+- added `runner_places`, the number of jobs a host runs at a time whichever organisation sent them: each registration has one runner in each place, the `gha-places` service takes the others of a place out of their queues while one works, a job that was handed over meanwhile waits in a job-started hook, and `runner_place_turn` makes the organisations take turns; `runner_heavy_runners` and `runner_memory_limits` then name places
+- added a check that stops the converge of a host with several registrations, before it changes anything, when others than root can write in `/`, `/home` or `/opt`: a job could then exchange the directories of another runner, and `gha-reset` refuses to empty one there
+
+### Fixed
+
+- fixed a converge that stops between a new file and the restart it asks for leaving an idle runner on the old definition for one more job: the next converge now compares when each runner started with when its files were installed, through the new `gha-admin restart-idle --outdated`
+- fixed a dry run (`--check`) that ended with an error on a host without all of its runners yet, such as a fresh one, one whose `runner_count` grows or one that gets `runner_places`: two steps asked for the uid of a user that only a real converge creates
+- fixed a runner whose registration is refused, which tried again every few seconds for ever and used up the API requests its account shares: a start that fails before the runner runs now counts toward the wait of 10 seconds to 5 minutes, counted from the last failure, on both flavours; a drain, or a restart of a runner that is up, forgets that count, so a repaired runner does not wait again, neither for a converge nor each time its place is taken; the janitor reports a runner that keeps failing as down, and `verify` only warns about one that is up again but has not run a job yet
+- fixed runners that change their organisation on a real host: `gha-reset` ran among the mounts that systemd makes for the unit, where the home is one, so it refused to empty the runner and the runner never registered again; a reset that was cut short, or a job that left a directory for `.env`, no longer keeps the unit from starting
+
+### Removed
+
+- removed `CPUAccounting=` from the old runner slice, which does nothing on a supported host and which systemd `258` and later, as on Ubuntu `26.04`, warn about each time they read the unit
+
+### Security
+
+- fixed a converge that installs a runner or agent tree giving the directory to its user before all in it had changed its owner: a process that user still had could put a link in the way and be handed a file of root's, so the directory now stays closed until root is done in it
+- fixed a runner that moves to another organisation or repository keeping the home, tool cache, tree, Docker data and temporary files of the one before: it now gets a new home, tool cache and tree before it registers there, with `runner_home_seed` and without `runner_home_keep_extra`, and does not register when it cannot be emptied, and the runners of a further registration are emptied once after this upgrade, because nobody knows whom they worked for
+- fixed organisation names in the arguments of `curl` and `logger`, which every job on the host can read, and file names with a line break that the disk guard never evicted and that `gha-admin diagnose` and `audit` took for two
+
 ## [1.2.0] - 2026-12-23
 
 ### Added
