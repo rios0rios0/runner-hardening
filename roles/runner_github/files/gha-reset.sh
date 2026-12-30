@@ -367,13 +367,16 @@ new_tree() {
 }
 
 # A user may read its own journal, and the last organisation's image and
-# container names are in it. journald opens a new one when its file is gone.
+# container names are in it. journald looks only every few seconds whether its
+# file is still there, and what it writes until then is lost with the old one:
+# the first lines of the new runner. So it is told to open new files.
 forget_journal() {
   local d
   for d in "${JOURNALS[@]}"; do
     [[ -d "$d" ]] || continue
     find "$d" -xdev -type f \( -name "user-${RUID}.journal*" -o -name "user-${RUID}@*.journal*" \) -delete 2>/dev/null || true
   done
+  timeout 30 journalctl --rotate >/dev/null 2>&1 || true
 }
 
 # load_ids -> FIRST_SUB and LAST_SUB, the subordinate ids of the runner's user,

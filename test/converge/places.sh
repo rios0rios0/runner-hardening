@@ -11,7 +11,8 @@
 #     api.github.com from files under /srv/double, and hands the rest to curl;
 #   - run.sh in each runner's tree: it waits for a job as the listener does,
 #     starts a process with the worker's name, and that runs the job hook the
-#     runner's .env names, before it "works".
+#     runner's .env names, before it "works". Told to stop, it says whether its
+#     registration still has labels.
 #
 # Runner 1 is your-org's and runner 2 is second-org's, both in place 1.
 set -uo pipefail
@@ -121,7 +122,13 @@ runner_double() {
 cd "$(dirname "$0")" || exit 1
 id="$ACTIONS_RUNNER_INPUT_JITCONFIG"; unset ACTIONS_RUNNER_INPUT_JITCONFIG
 set -a; . ./.env; set +a
-trap 'exit 0' TERM
+stopped() {
+  local f with=without
+  for f in "/srv/double/reg/$id".*; do if [[ -s "$f" ]]; then with=with; fi; done
+  echo "STOPPED $id $with labels"
+  exit 0
+}
+trap stopped TERM
 while [[ ! -s "/srv/double/job/$id" ]]; do sleep 0.1; done
 mkdir -p _diag; : > "_diag/Worker_${id}.log"
 bash -c 'exec -a "$PWD/bin/Runner.Worker" bash ./worker "$1"' _ "$id" &
@@ -237,6 +244,7 @@ if give your-org 10; then
   check "should leave the other runner's listener up" 15 idle 2 "$other"
   check "should finish the job" 30 says 1 "JOB $first END"
   check "should have both in their queues again" 60 both_listen
+  same "should not ask for the labels of a runner whose job is over" "" "$(grep "^DELETE your-org $first/labels" "$D/api.log")"
   waiting your-org; mine="$ID"; waiting second-org
   same "should keep the registration of the other one" "$other" "$ID"
   back=$(grep -n "^PUT second-org $other/labels 200" "$D/api.log" | tail -1 | cut -d: -f1)
@@ -259,7 +267,10 @@ fi
 
 echo; echo "a runner that starts while its place is taken"
 within 60 both_listen
+waiting second-org; other="$ID"
 if give your-org 12; then
+  # Until the service has seen the job, the place is free, and it would register.
+  within 10 idle 2 "$other"
   systemctl restart "$(unit 2)"
   check "should rest, registered nowhere" 15 rests 2
   check "should finish the job" 30 says 1 "JOB $JOB END"
@@ -315,6 +326,32 @@ if give your-org 6; then
   if is 2 ActiveState inactive; then ok "should leave it stopped"; else fail "should leave it stopped" "$(prop 2 ActiveState)"; fi
   systemctl start "$(unit 2)"
 fi
+
+echo; echo "an idle runner is stopped"
+within 60 both_listen
+waiting second-org; other="$ID"
+systemctl stop "$(unit 2)"
+check "should leave its queue before its listener is told to stop" 10 says 2 "STOPPED $other without labels"
+same "should ask for that once, and then for the deletion" "DELETE second-org $other/labels 200,DELETE second-org $other 204" \
+  "$(grep "^DELETE second-org ${other}[/ ]" "$D/api.log" | paste -sd,)"
+systemctl start "$(unit 2)"
+
+echo; echo "a place that opens on a full disk"
+within 60 both_listen
+cp -a /etc/runner-hardening/host.env "$D/host.env"
+sed -i 's/^RUNNER_DISK_SOFT=.*/RUNNER_DISK_SOFT="1"/' /etc/runner-hardening/host.env
+systemctl restart gha-places.service
+waiting second-org; other="$ID"
+if give your-org 6; then
+  within 15 idle 2 "$other"
+  check "should finish the job" 30 says 1 "JOB $JOB END"
+  check "should restart the runner that had no labels" 15 not test -e "$D/reg/$other.second-org"
+  check "should have both in their queues again" 120 both_listen
+  same "should not give the old registration its labels back" "1" "$(grep -c "^PUT second-org $other/labels" "$D/api.log")"
+  if grep -q 'runner 2: the disk of its caches is [0-9]*% full' <<<"$(journalctl --no-pager -o cat --since "$SINCE" -u gha-places.service)"; then ok "should say why"; else fail "should say why" "the service's journal does not"; fi
+fi
+cp -a "$D/host.env" /etc/runner-hardening/host.env
+systemctl restart gha-places.service
 
 echo; echo "try-restart, which is all the service asks of systemd"
 within 60 both_listen

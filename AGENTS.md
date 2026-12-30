@@ -106,7 +106,8 @@ it set up converges without anything being renamed.
 
 `runner_unit_description`, `runner_unit_exec_start_pre`,
 `runner_unit_exec_start` and `runner_unit_exec_stop_post` fill the vendor lines
-of the unit template.
+of the unit template. `runner_unit_exec_stop`, GitHub's only, fills the drop-in of
+each runner, and only with `runner_places`.
 
 ### The roles install static scripts and write the configuration they read
 
@@ -150,6 +151,9 @@ systemd starts gha-runner@N
                                                     (runner user; a root-owned script outside the job-writable
                                                      tree; reads the .jit, wipes _work, exports it as
                                                      ACTIONS_RUNNER_INPUT_JITCONFIG, ./run.sh -- exits after ONE job)
+  → ExecStop=-+… gha-jitreap labels N                (root; only with runner_places: takes the labels of an idle
+                                                     runner away before its listener is told to stop; after a
+                                                     job it does nothing)
   → ExecStopPost=+/usr/local/sbin/gha-jitreap N      (root; counts a job-less cycle unless the stop was
                                                      requested, then removes the registration)
   → Restart=always  → back to the top with a fresh registration and a fresh workspace
@@ -357,6 +361,10 @@ run-helper sets to 0 even on a terminated error.
   the others by `PUT …/labels`; never move them back into the registration.
   `<n>.off` is written before the labels go and removed after they are back, so
   every restart finds a runner without them; `verify` and the janitor ask GitHub.
+  A runner that stops loses its labels in `ExecStop`, before its listener goes;
+  `<n>.labels` goes with them, so `ExecStopPost` does not ask again and the service
+  cannot give them back. `gha-places` measures the disk only when a place opens,
+  and restarts a runner for it only at `done`: never in the loop of each second.
 - **A runner never carries one organisation's files to another.** `gha-reset`
   sets the record to `-` first and writes it last, after `sync`, so an interrupted
   reset starts over (a *missing* record is one `worked_for.yaml` may fill in). A

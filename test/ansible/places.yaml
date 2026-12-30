@@ -87,6 +87,7 @@
         runner_config_dir: '/etc/github-runner'
         runner_worker_pattern: 'Runner\.Worker'
         runner_work_policy: 'wipe'
+        runner_unit_exec_stop: ['-+/usr/bin/timeout -k 5 20 /usr/local/sbin/gha-jitreap labels %i']
         runner_heavy_env: {HEAVY: 'yes'}
         runner_instance_env: {}
         runner_trust: 'internal'
@@ -165,6 +166,9 @@
           - - 'every runner reads its .env from its own root-owned file'
             - "{{ 'BindReadOnlyPaths=/etc/runner-hardening/gha1.env:/opt/actions-runner/1/.env' in _files[0]
                   and 'BindReadOnlyPaths=/etc/runner-hardening/gha4.env:/opt/actions-runner/4/.env' in _files[3] }}"
+          - - 'every runner leaves its queue before it is told to stop, and nothing there keeps it from stopping'
+            - "{{ _files[:4] | map('select', 'match', '^ExecStop=') | map('list') | unique | list
+                  == [['ExecStop=-+/usr/bin/timeout -k 5 20 /usr/local/sbin/gha-jitreap labels %i']] }}"
           - - 'the runners of a place have the same memory'
             - "{{ _files[0] | select('match', 'Memory') | list == _files[2] | select('match', 'Memory') | list
                   and _files[1] | select('match', 'Memory') | list == _files[3] | select('match', 'Memory') | list }}"
@@ -174,6 +178,8 @@
             - "{{ _files | map('select', 'equalto', 'Environment=HEAVY=yes') | map('list') | map('length') | list == [1, 0, 1, 0, 0, 0] }}"
           - - 'the scripts read the places, the turn and every runner'
             - "{{ 'RUNNER_PLACES=\"2\"' in _files[4] and 'RUNNER_PLACE_TURN=\"7\"' in _files[4] and 'RUNNER_COUNT=\"4\"' in _files[4] }}"
+          - - 'the service can see how full the disk of a home is'
+            - "{{ 'ProtectHome=read-only' in _files[5] }}"
           - - 'the service comes back however often it fails'
             - "{{ 'StartLimitIntervalSec=0' in _files[5] and 'Restart=always' in _files[5] }}"
           - - 'the service is up before the runners at boot'

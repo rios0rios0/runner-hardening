@@ -22,6 +22,10 @@
     runner_unit_description: 'Ephemeral GitHub Actions runner %i'
     runner_unit_exec_start_pre: ['+/usr/local/sbin/gha-jitconfig %i']
     runner_unit_exec_start: '/usr/local/libexec/runner-hardening/gha-run-ephemeral %i'
+    # Only with runner_places: the labels of an idle runner go before its listener
+    # is told to stop. Whatever becomes of it, the unit stops: "-", and a limit
+    # far below TimeoutStopSec.
+    runner_unit_exec_stop: ['-+/usr/bin/timeout -k 5 20 /usr/local/sbin/gha-jitreap labels %i']
     runner_unit_exec_stop_post: ['+/usr/local/sbin/gha-jitreap %i']
     # Labels travel in the JIT config, so a heavy runner needs no environment.
     runner_heavy_env: {}

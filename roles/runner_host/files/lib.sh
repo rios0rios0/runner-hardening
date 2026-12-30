@@ -167,6 +167,18 @@ runner_dir()       { printf '%s/%s\n' "$RUNNER_BASE" "$1"; }
 # whatever a reset clears must be the tree this runner's jobs could write.
 runner_home()      { printf '%s/%s\n' "${RUNNER_HOME_ROOT:-/home}" "$(runner_user "$1")"; }
 runner_toolcache() { printf '%s%s\n' "${RUNNER_TOOLCACHE_PREFIX:-/opt/hostedtoolcache-}" "$(runner_user "$1")"; }
+# How full the disk of <path> is, in percent; 0 when df does not say.
+use_pct()          { local p; p=$(df --output=pcent "$1" 2>/dev/null | tail -1 | tr -dc '0-9'); echo "${p:-0}"; }
+# caches_pct <n> - the fuller of the filesystems runner n's caches live on: one
+# disk on most boxes, but /home and /opt can be separate.
+caches_pct() {
+  local d p w=0
+  for d in "$(runner_home "$1")" "$(runner_toolcache "$1")"; do
+    p=$(use_pct "$d")
+    if (( p > w )); then w=$p; fi
+  done
+  echo "$w"
+}
 runner_uid()       { id -u "$(runner_user "$1")" 2>/dev/null; }
 unit_of()          { printf '%s@%s.service\n' "$RUNNER_UNIT" "$1"; }
 dropin_dir()       { printf '%s/%s.d\n' "${RUNNER_SYSTEMD_DIR:-/etc/systemd/system}" "$(unit_of "$1")"; }

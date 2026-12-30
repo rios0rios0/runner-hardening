@@ -11,7 +11,8 @@
 #     read-only for ever, and only the others can be set (200, 404 without a
 #     registration) or taken away. gh_down <org> takes it away for one.
 #   - systemd: up, over and systemd_settles start and end a unit's cycle the
-#     way it does, running the real ExecStartPre and ExecStopPost helpers.
+#     way it does, running the real ExecStartPre, ExecStop and ExecStopPost
+#     helpers.
 #   - time: a file with the seconds since the boot (RUNNER_UPTIME_FILE), and a
 #     sleep that moves it. A story of an hour takes no hour.
 #
@@ -82,7 +83,7 @@ EOT
       printf 'fixture-token-placeholder-%s' "$org" > "$BOX/etc/github-runner/registrations/${org}.pat"
     fi
   done
-  github_double; systemctl_double
+  github_double; systemctl_double; df_double
   service_starts
 }
 
@@ -146,6 +147,15 @@ case "$m" in
 esac
 EOF
   chmod 0755 "$BOX/bin/curl"
+}
+# How full every disk is: state/disk, or 10%. One line in df.log for each look.
+df_double() {
+  cat > "$BOX/bin/df" <<'EOF'
+#!/usr/bin/env bash
+echo "${*: -1}" >> "${STANDIN_STATE}/df.log"
+printf 'Use%%\n %s%%\n' "$(cat "${STANDIN_STATE}/disk" 2>/dev/null || echo 10)"
+EOF
+  chmod 0755 "$BOX/bin/df"
 }
 gh_down() { : > "$BOX/state/down.$1"; }
 gh_up()   { rm -f "$BOX/state/down.$1" "$BOX/state/refuses.$1"; }
@@ -232,20 +242,29 @@ up() {
   if (( START_STATUS == 0 )); then unit_state "$u" active running; else unit_state "$u" activating auto-restart exit-code 1; fi
 }
 
-# over <n> - the end of a cycle: everything in the unit is gone, and
-# ExecStopPost runs. Not started again: see again.
-over() {
-  local n="$1" u pid; u=$(unit "$n")
-  : "${BOX:?}" "${RUN:?}"
-  while read -r pid; do kill -KILL "${pid:?}" 2>/dev/null; wait "$pid" 2>/dev/null; done < "$(unit_cgroup "$u")/cgroup.procs"
-  : > "$(unit_cgroup "$u")/cgroup.procs"
+# jitreap <arguments> - gha-jitreap, as a unit calls it
+jitreap() {
   (
     . "${GITHUB_FILES}/gha-jitreap.sh"
     ensure_root_dir() { mkdir -p "$1"; }
     runner_uid() { printf '%s\n' "$(( 70000 + $1 ))"; }
     as_runner() { shift; "$@"; }
-    main "$n"
-  ) >> "$BOX/state/journal.${n}" 2>&1
+    main "$@"
+  ) >> "$BOX/state/journal.${*: -1}" 2>&1
+}
+# exec_stop <n> - what systemd runs before it tells a unit's processes to stop,
+# and after a main process that ended by itself
+exec_stop() { jitreap labels "$1"; }
+
+# over <n> - the end of a cycle: ExecStop, then everything in the unit is gone,
+# and ExecStopPost runs. Not started again: see again.
+over() {
+  local n="$1" u pid; u=$(unit "$n")
+  : "${BOX:?}" "${RUN:?}"
+  exec_stop "$n"
+  while read -r pid; do kill -KILL "${pid:?}" 2>/dev/null; wait "$pid" 2>/dev/null; done < "$(unit_cgroup "$u")/cgroup.procs"
+  : > "$(unit_cgroup "$u")/cgroup.procs"
+  jitreap "$n"
   unit_state "$u" activating auto-restart
 }
 again() { over "$1"; up "$1"; }
@@ -704,7 +723,7 @@ it_restarts_nothing_that_has_moved_on() {
   in_cgroup "$(unit 2)" "/opt/actions-runner/2/bin/Runner.Worker"
 
   # when the service comes to its unit
-  set_labels 2 "$id" self-hosted off >/dev/null 2>&1; got="$?"
+  set_labels 2 "$id" self-hosted off "" >/dev/null 2>&1; got="$?"
 
   # then that job goes on
   assert_eq "should leave a unit with a worker alone" "0 1 no" "${got} $(count_api 'DELETE second-org.*404') $(exists "$BOX/state/restarts")"
@@ -714,7 +733,7 @@ it_restarts_nothing_that_has_moved_on() {
   id=$(cat "$RUN/2.id"); rm -f "$BOX/state/gh/${id}.second-org"; echo 999 > "$RUN/2.id"
 
   # when the service comes to its unit
-  set_labels 2 "$id" self-hosted off >/dev/null 2>&1; got="$?"
+  set_labels 2 "$id" self-hosted off "" >/dev/null 2>&1; got="$?"
 
   # then the new cycle is left alone, and its labels not taken for gone
   assert_eq "should not restart another cycle" "0 no" "${got} $(exists "$BOX/state/restarts")"
@@ -867,6 +886,60 @@ it_leaves_nothing_behind_when_a_runner_without_labels_stops() {
 }
 it_leaves_nothing_behind_when_a_runner_without_labels_stops
 
+it_leaves_its_queue_before_its_listener_stops() {
+  # given two idle runners
+  places_box 1 2; all_up; seconds 1; : > "$BOX/state/api.log"
+
+  # when systemd is about to stop one
+  exec_stop 2
+
+  # then it gets no more jobs while its listener is still there
+  assert_eq "should take the labels away, and nothing else" "DELETE second-org 102/labels -> 200" "$(api)"
+  assert_eq "should leave the registration to its listener" "yes no" "$(registered 2) $(queued 2)"
+
+  # when its place is taken and free again before it has stopped
+  job 1; seconds 2; job_ends 1; seconds 2
+
+  # then nobody gives a runner that stops its labels back
+  assert_eq "should not come back into its queue" "no" "$(queued 2)"
+
+  # when it has stopped
+  : > "$BOX/state/api.log"; jitreap 2
+
+  # then the labels are not asked for a second time
+  assert_eq "should only delete the registration then" "DELETE second-org 102 -> 204" "$(api)"
+
+  # given a GitHub that does not answer in that moment, but a little later
+  places_box 1 2; all_up; seconds 1; gh_down second-org; exec_stop 2; gh_up second-org; : > "$BOX/state/api.log"
+
+  # when it has stopped
+  jitreap 2
+
+  # then they still go before the registration
+  assert_eq "should try again before the deletion" "DELETE second-org 102/labels -> 200,DELETE second-org 102 -> 204" "$(api | paste -sd,)"
+
+  # given a runner whose job is over, one that rests, and one with a job
+  places_box 1 3; all_up; seconds 1; job 1; settle; again 2; worker 3; : > "$BOX/state/api.log"
+
+  # when systemd ends their cycles, as it does after every job
+  exec_stop 2; exec_stop 3; job_ends 1; exec_stop 1
+
+  # then GitHub is asked nothing
+  assert_eq "should ask nothing after a job, in a job or at rest" "yes " "$(rests 2) $(api)"
+}
+it_leaves_its_queue_before_its_listener_stops
+
+it_never_gives_a_registration_the_labels_of_another() {
+  # given a runner that registers, beside what is left of its last registration,
+  # while its place is taken and when it is free again
+  places_box 1 2; all_up; seconds 1; echo "99 self-hosted" > "$RUN/2.labels"; : > "$BOX/state/api.log"
+  job 1; seconds 2; echo "102 asked" > "$RUN/2.off"; job_ends 1; seconds 2
+
+  # then the service leaves it to gha-jitconfig, which gives the labels last
+  assert_eq "should not ask for a registration whose labels it does not know" "" "$(api)"
+}
+it_never_gives_a_registration_the_labels_of_another
+
 it_leaves_a_runner_that_registered_before_labels_came_later() {
   # given a listener that an older gha-jitconfig registered: GitHub never lets go
   # of its labels
@@ -963,6 +1036,22 @@ it_lets_everybody_work_when_the_service_stays_down() {
   assert_eq "should have everybody in the queues" "yes yes yes" "$(queues)"
   assert_eq "should not leave a note that they are gone" "no no" "$(exists "$RUN/2.off") $(exists "$RUN/3.off")"
   assert_eq "should send no token to the wrong place" "no" "$(exists "$BOX/state/wrong-token.log")"
+
+  # given the same, and an organisation whose API does not answer, or refuses,
+  # when that start asks
+  local how got=""
+  for how in gh_down gh_refuses; do
+    places_box 1 2; all_up; seconds 1; job 1; settle
+    advance 31; job_ends 1; "$how" second-org; again 1
+    got+="$(queued 2) $(cat "$RUN/2.off") "
+
+    # when both are back
+    gh_up second-org; service_starts; seconds 2
+    got+="$(queued 2)|"
+  done
+
+  # then the service still knows whose labels are missing
+  assert_eq "should not forget labels that GitHub did not give back" "no 102 done yes|no 102 done yes|" "$got"
 }
 it_lets_everybody_work_when_the_service_stays_down
 
@@ -1336,6 +1425,84 @@ it_rests_without_the_disk_guard_doing_anything() {
 }
 it_rests_without_the_disk_guard_doing_anything
 
+# a_full_disk <percent> - a job at work, a runner without labels beside it, and
+# a disk with the caches of both that is that full
+a_full_disk() {
+  places_box 1 2; mkdir -p "$BOX"/home/gha{1,2} "$BOX"/opt/hostedtoolcache-gha{1,2}
+  all_up; seconds 1; job 1; settle; echo "$1" > "$BOX/state/disk"
+}
+restarted() { grep -c . "$BOX/state/restarted" 2>/dev/null || true; }
+looks()     { cat "$BOX/state/df.log" 2>/dev/null | wc -l; }
+
+it_restarts_a_runner_when_its_place_opens_on_a_full_disk() {
+  # given a disk just below the threshold of the disk guard
+  a_full_disk 74; seconds 30
+  assert_eq "should not measure the disk while a job works" "0" "$(looks)"
+
+  # when the place opens
+  job_ends 1; settle; seconds 30
+
+  # then the runner has its labels back, and keeps its registration
+  assert_eq "should give the labels back below the threshold" "yes 102 no" "$(queued 2) $(cat "$RUN/2.id") $(exists "$BOX/state/restarted")"
+  assert_eq "should measure once: its home and its tool cache" "$BOX/home/gha2 $BOX/opt/hostedtoolcache-gha2" "$(xargs < "$BOX/state/df.log")"
+
+  # given a disk at the threshold
+  a_full_disk 75; : > "$BOX/state/api.log"
+
+  # when the place opens
+  job_ends 1; seconds 1
+  assert_eq "should not have it in its queue before the restart" "no" "$(queued 2)"
+  systemd_settles; seconds 1
+
+  # then its unit starts again, so its guard frees its caches before it registers
+  assert_eq "should restart it instead" "yes 103 2" "$(queued 2) $(cat "$RUN/2.id") $(cat "$BOX/state/restarted")"
+  assert_eq "should not give the old registration its labels back" "0" "$(count_api 'PUT second-org 102/labels')"
+  assert_contains "should say why" "$(cat "$BOX/state/service.log")" "runner 2: the disk of its caches is 75% full - restarted its unit"
+
+  # when the disk stays full, and nobody works
+  seconds 200; systemd_settles
+  assert_eq "should not restart it again" "1 2 yes" "$(restarted) $(looks) $(queued 2)"
+
+  # when a job later the place opens once more
+  again 1; seconds 6; systemd_settles; job 1; settle; job_ends 1; settle
+  assert_eq "should restart it once for each time that the place opens" "2 yes" "$(restarted) $(queued 2)"
+}
+it_restarts_a_runner_when_its_place_opens_on_a_full_disk
+
+it_gives_the_labels_back_when_it_cannot_restart() {
+  # given a full disk, and a runner that is given a job in this very moment, one
+  # that systemd says nothing about, or one that is being drained
+  local rc got
+  for rc in 0 2 drain; do
+    a_full_disk 99
+
+    # when the place opens
+    job_ends 1
+    got=$(
+      if [[ "$rc" == drain ]]; then mkdir -p "$BOX/systemd/$(unit 2).d"; : > "$BOX/systemd/$(unit 2).d/40-drain.conf"
+      else runner_busy() { return "$rc"; }; fi
+      settle; echo "$(queued 2) $(cat "$RUN/2.id") $(exists "$BOX/state/restarted")" )
+
+    # then nobody restarts it
+    assert_eq "should leave its unit alone (${rc})" "yes 102 no" "$got"
+  done
+
+  # given a systemd that refuses, and one that does not get to it
+  a_full_disk 99
+  mv "$BOX/bin/systemctl" "$BOX/bin/systemctl.asked"
+  # shellcheck disable=SC2016  # the stand-in's own
+  printf '#!/usr/bin/env bash\n[[ "$1" != try-restart ]] || exit 1\nexec "%s" "$@"\n' "$BOX/bin/systemctl.harness" > "$BOX/bin/systemctl"
+  chmod 0755 "$BOX/bin/systemctl"
+  job_ends 1; seconds 1
+  assert_eq "should give them back at once when systemd refuses" "yes 102" "$(queued 2) $(cat "$RUN/2.id")"
+  a_full_disk 99
+  job_ends 1; seconds 30
+  assert_eq "should ask for one restart" "no 1" "$(queued 2) $(grep -c . "$BOX/state/restarts")"
+  seconds 40
+  assert_eq "should give them back after a minute without it" "yes 102 1" "$(queued 2) $(cat "$RUN/2.id") $(grep -c . "$BOX/state/restarts")"
+}
+it_gives_the_labels_back_when_it_cannot_restart
+
 it_sits_out_until_the_place_is_free_or_the_service_is_gone() {
   # given a runner that rests
   places_box 1 2; all_up; seconds 1; job 1; settle; again 2
@@ -1496,6 +1663,8 @@ it_changes_nothing_without_places() {
   assert_eq "should give it all its labels at once, as before" 'fixed=["self-hosted"]' "$(grep -hv '^name=' "$BOX/state/gh/102.second-org")"
   assert_eq "should ask GitHub for nothing else" "2 POST" "$(api | cut -d' ' -f1 | uniq -c | xargs)"
   assert_eq "should let a job start at once" "" "$(hook 2 3)"
+  exec_stop 2
+  assert_eq "should not ask for labels when a runner stops" "2 POST" "$(api | cut -d' ' -f1 | uniq -c | xargs)"
   assert_contains "should refuse to run the service" "$( ( setup ) 2>&1 )" "this host has no places"
 }
 it_changes_nothing_without_places

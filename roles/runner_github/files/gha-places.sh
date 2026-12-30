@@ -16,7 +16,10 @@
 #                       listeners stay: one that is given a job all the same
 #                       takes it, and that job waits in its hook.
 #   the worker is gone  the door opens and the others get their labels back,
-#                       while the unit still cleans up after the job.
+#                       while the unit still cleans up after the job. Where
+#                       the disk of their caches is full, their units are
+#                       restarted instead: the disk guard frees caches only at
+#                       a start.
 #   its cycle is over   the place goes to the job that has waited longest, if
 #                       one was handed over meanwhile.
 #
@@ -47,7 +50,8 @@ CLEANUP_LIMIT=300
 RETRY_FIRST=5
 RETRY_MOST=60
 # Seconds a runner whose registration is gone may take to be restarted, while
-# systemd does not say whether it has a job, or refuses.
+# systemd does not say whether it has a job, or refuses. And seconds until one
+# that is restarted for its disk gets its labels back all the same.
 RESTART_LIMIT=60
 # One line for a failure that lasts, this often.
 SAY_AGAIN=300
@@ -191,14 +195,32 @@ restart_deaf() {
   return 1
 }
 
-# set_labels <n> <id> <labels> <on|off> - in the background: gives the
+# restart_to_free <n> - runner n has had no labels for a whole job and is about to
+# get them back: when the disk of its caches is at the threshold of the disk
+# guard, restarts its unit instead, for that guard to free them before the runner
+# registers again. Without labels it is given no job that the restart could lose.
+# 0 when that was asked for.
+restart_to_free() {
+  local n="$1" pct rc=0
+  if drained "$n" || [[ ! -d "$(runner_home "$n")" || ! -d "$(runner_toolcache "$n")" ]]; then return 1; fi
+  pct=$(caches_pct "$n")
+  (( pct >= RUNNER_DISK_SOFT )) || return 1
+  # Only a clear "no job". With one, or with no answer, it gets its labels back.
+  runner_busy "$n" || rc=$?
+  (( rc == 1 )) || return 1
+  timeout 10 systemctl try-restart --no-block "$(unit_of "$n")" || return 1
+  echo "runner ${n}: the disk of its caches is ${pct}% full - restarted its unit, for the disk guard to free them"
+}
+
+# set_labels <n> <id> <labels> <on|off> <step> - in the background: gives the
 # registration <id> of runner n its labels back, or takes them away. <n>.off
 # stands from before the first request until they are back: "<id> asked" while
 # the answer is not known, "<id> done" once they are away. So a service that is
 # restarted in between, by a converge or by a crash, asks again; either request
-# may be sent twice. 0 done, 1 to be tried again.
+# may be sent twice. <step> is what <n>.off says now. 0 done, 1 to be tried
+# again, 2 when the unit is restarted instead.
 set_labels() {
-  local n="$1" id="$2" labels="$3" want="$4" reg="" inv did note="${RUN_DIR}/${1}.off"
+  local n="$1" id="$2" labels="$3" want="$4" step="$5" reg="" inv did note="${RUN_DIR}/${1}.off"
   # Before the request: that of the listener whose registration may be gone.
   inv=$(invocation_of "$n")
   if [[ -s "${RUN_DIR}/${n}.reg" ]]; then reg="$(< "${RUN_DIR}/${n}.reg")"; fi
@@ -206,6 +228,9 @@ set_labels() {
   if ! gh_load "$reg" || [[ -z "$GHA_PAT" ]]; then return 1; fi
   if [[ "$want" == "off" ]]; then labels=""; did="taken away"; else did="given back"; fi
   write_state "$note" "$id asked" || return 1
+  # At "done" only: the note has just lost that word, so the disk is measured once
+  # for each time that the place opens, however full it stays.
+  if [[ "$want" == "on" && "$step" == "done" ]] && restart_to_free "$n"; then return 2; fi
   # shellcheck disable=SC2034  # gh_api's, in vendor.sh
   GH_TIMEOUT=20
   gh_labels "$id" "$labels"
@@ -231,6 +256,10 @@ see_to_labels() {
     unset "ASK_PID[$n]"
     if (( rc == 0 )); then
       ASK_WAIT[$n]="$RETRY_FIRST"; ASK_AT[$n]=0
+    elif (( rc == 2 )); then
+      # The new registration comes with its labels. Should systemd not get to the
+      # restart, this one gets them back after all.
+      ASK_AT[$n]=$(( UPTIME + RESTART_LIMIT ))
     else
       ASK_AT[$n]=$(( UPTIME + ${ASK_WAIT[$n]:-$RETRY_FIRST} ))
       ASK_WAIT[$n]=$(( ${ASK_WAIT[$n]:-$RETRY_FIRST} * 2 ))
@@ -257,7 +286,7 @@ see_to_labels() {
     [[ -n "$step" ]] || return 0
     want="on"
   fi
-  set_labels "$n" "$id" "$labels" "$want" &
+  set_labels "$n" "$id" "$labels" "$want" "$step" &
   ASK_PID[$n]=$!
 }
 

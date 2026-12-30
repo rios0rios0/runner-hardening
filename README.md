@@ -451,6 +451,9 @@ Leave `runner_count` out: it follows from the places.
   `gha-admin diagnose <n>` says who has the place and since when. A runner you
   stop or drain stays down. GitHub's answer to each change of labels and each
   deletion is a line in the journal of `gha-places` or of the runner's unit.
+- **A runner that is stopped** while it is idle, by a converge, a drain or a
+  reboot, loses its labels before its listener is told to stop, so GitHub gives it
+  no job that nobody would take.
 - **API calls:** one more for each job, the labels of the runner that starts
   again, and two for each other organisation, its labels taken away and given
   back. A user's tokens share
@@ -461,9 +464,11 @@ Leave `runner_count` out: it follows from the places.
 
 What it does not do: a job that tampers with its own runner's tree can skip its
 own wait, though it cannot free or take a place. And the disk guard frees only
-the caches of a runner that is about to register, so a disk that another
-organisation's caches fill is freed when that organisation's runner starts again,
-after its own next job, or by the janitor, once a day.
+the caches of a runner that is about to register, never those of the others while
+a job works. So when a place is free again and the disk of a runner's caches is
+at `runner_disk_soft_pct`, `gha-places` restarts that runner instead of giving its
+labels back, once each time, and its guard frees them. The janitor does not: it
+prunes only Docker.
 
 With fewer places than before, the converge first lets the runners that are left
 over finish their jobs and removes them, and then lowers the number.

@@ -67,16 +67,9 @@ STEPS=()
 
 log() { echo "${0##*/}[${N:-?}]: $*"; }
 
-use_pct()  { local p; p=$(df --output=pcent "$1" 2>/dev/null | tail -1 | tr -dc '0-9'); echo "${p:-0}"; }
 avail_mb() { local a; a=$(df -BM --output=avail "$1" 2>/dev/null | tail -1 | tr -dc '0-9'); echo "${a:-0}"; }
 over()     { (( $(use_pct "$1") >= SOFT )); }
-# The fuller of the filesystems this runner's caches live on - one disk on
-# most boxes, but /home and /opt can be separate.
-worst_pct() {
-  local d p w=0
-  for d in "$H" "$TC"; do p=$(use_pct "$d"); (( p > w )) && w=$p; done
-  echo "$w"
-}
+worst_pct() { caches_pct "$N"; }   # lib.sh's: gha-places measures the same way
 
 # Every deletion goes through as_runner (lib.sh): as the runner user, never as
 # root. All of these paths are job-writable, so a job can plant a symlink
@@ -448,9 +441,10 @@ main() {
   # of its place works, and it is not about to take a job. Nothing is lost by
   # waiting. When the place opens its unit starts once more, and that start,
   # before it registers, is the one that frees an over-full disk or resets an
-  # untrusted runner - for a registration that rarely builds too, since its
-  # runners start again after every job of the others. The mark holds for the
-  # whole cycle, so a door that opens a moment later cannot let this runner
+  # untrusted runner. A runner that only lost its labels does not start again
+  # for that, so for one that rarely builds gha-places restarts the unit when
+  # the place opens on a disk that is over the threshold. The mark holds for
+  # the whole cycle, so a door that opens a moment later cannot let this runner
   # register without its guard.
   if place_taken "$N"; then
     mark_resting "$N"
