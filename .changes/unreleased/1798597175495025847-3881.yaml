@@ -1,3 +1,0 @@
-kind: 'Fixed'
-body: 'fixed a runner whose registration is refused, which tried again every few seconds for ever and used up the API requests its account shares: a start that fails before the runner runs now counts toward the wait of 10 seconds to 5 minutes, counted from the last failure, on both flavours; a drain, or a restart of a runner that is up, forgets that count, so a repaired runner does not wait again, neither for a converge nor each time its place is taken; the janitor reports a runner that keeps failing as down, and `verify` only warns about one that is up again but has not run a job yet'
-time: '2026-12-30T02:19:35.494981479Z'
