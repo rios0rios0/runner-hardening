@@ -16,10 +16,11 @@ RestartSec=2
 # What it knows is in /run and in the cgroups, so it may be killed at any
 # moment, but it should be the last thing a host out of memory picks.
 OOMScoreAdjust=-900
-# It reads the PATs and talks to systemd, and needs nothing of a home.
+# It reads the PATs and talks to systemd. Of a home it needs only how full its
+# disk is, and "yes" would hide that.
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=yes
+ProtectHome=read-only
 ProtectSystem=full
 
 [Install]

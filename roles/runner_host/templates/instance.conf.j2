@@ -62,4 +62,8 @@ Environment={{ name }}={{ value | string | replace('%', '%%') }}
 # runner_places: the runner reads its .env, which names the hook a job waits in
 # while its place is taken, from a root-owned file that no job can change.
 BindReadOnlyPaths={{ _runner_host_etc_dir }}/{{ user }}.env:{{ runner_base_dir }}/{{ _runner_host_n }}/.env
+{% for line in runner_unit_exec_stop | default([]) %}
+# Before the listener is told to stop, its runner leaves its queue.
+ExecStop={{ line }}
+{% endfor %}
 {% endif %}

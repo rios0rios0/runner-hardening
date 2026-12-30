@@ -409,18 +409,27 @@ Each organisation has one runner in each place: here runners 1 and 2 are
 `your-org`'s, and 3 and 4 `second-org`'s, with 1 and 3 in place 1. All of them
 wait for work. When one gets a job, the root service `gha-places` takes the
 others of its place out of their queues, and lets them back when the job ends.
+It does so by their labels: without them GitHub gives a runner no job that asks
+for a label, and the runner stays registered and connected. A job that asks only
+for a runner group, and for no label, can still come: it waits as below.
 Leave `runner_count` out: it follows from the places.
 
 - **Two jobs that arrive together.** GitHub may hand over a second job in the
-  second or two before the others are out of the queue. It refuses to delete a
-  runner that has a job
-  ([422](https://github.com/actions/actions-runner-controller/blob/master/controllers/actions.summerwind.net/runner_graceful_stop.go)),
-  so that job is never lost: it waits before its first step, in a
+  second or two before the others are out of the queue. Their listeners stay, so
+  the runner takes that job: it waits before its first step, in a
   [job-started hook](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts),
   and its log says so without naming anybody. GitHub does not document whether
   that wait counts towards the job's
   [`timeout-minutes`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax);
   assume that it does.
+- **Why no runner is deleted for this.** GitHub goes on giving jobs to an idle
+  runner for about a minute after its deletion. Nobody takes such a job: it waits
+  75 seconds for the next runner, and after three such waits GitHub cancels it.
+  When its labels are taken away, it gets no more jobs from that moment. That goes
+  only for labels given after the registration: those in a JIT configuration are
+  read-only for ever, `self-hosted` too. So with `runner_places` a runner registers
+  with the one label `not-for-jobs`, and gets `runner_github_labels` right after.
+  Never ask for `not-for-jobs` in a `runs-on`.
 - **The organisations take turns.** The runner that has just worked lets the
   others register first, for `runner_place_turn` seconds from the end of its
   job. Its own cleanup runs in the same time, and it does not wait when there is
@@ -431,15 +440,23 @@ Leave `runner_count` out: it follows from the places.
   between the places, and each further runner costs about 100 MB of it.
 - **If the service stops**, systemd starts it again in two seconds, and it finds
   the running jobs by their processes. If it does not answer for 30 seconds,
-  every runner registers again and waiting jobs start: two jobs may then share
-  a place, under the host's memory cap, until it is back.
+  every runner that starts registers, waiting jobs start, and a runner whose job
+  is over gives the others of its place their labels back: two jobs may then
+  share a place, under the host's memory cap, until it is back.
 - **A cleanup that hangs** for 300 seconds after its job is ended by restarting
   that runner's unit, so it cannot hold the place.
 - **`gha-admin verify`** fails when the service is down, when it is older than
-  the installed one, or when a runner rests while its place is free; `gha-admin diagnose <n>` says who has the place and since
-  when. A runner you stop or drain stays down.
-- **API calls:** two more for each job and each other organisation, a deletion
-  and a registration. A user's tokens share
+  the installed one, or when a runner rests or has no labels at GitHub while its
+  place is free (the janitor writes the last one to the journal every day);
+  `gha-admin diagnose <n>` says who has the place and since when. A runner you
+  stop or drain stays down. GitHub's answer to each change of labels and each
+  deletion is a line in the journal of `gha-places` or of the runner's unit.
+- **A runner that is stopped** while it is idle, by a converge, a drain or a
+  reboot, loses its labels before its listener is told to stop, so GitHub gives it
+  no job that nobody would take.
+- **API calls:** one more for each job, the labels of the runner that starts
+  again, and two for each other organisation, its labels taken away and given
+  back. A user's tokens share
   [5,000 an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api).
 - **Your own variables do not go in a runner's `.env`**: every converge writes
   that file anew, with places or without. Put them in a drop-in such as
@@ -447,9 +464,11 @@ Leave `runner_count` out: it follows from the places.
 
 What it does not do: a job that tampers with its own runner's tree can skip its
 own wait, though it cannot free or take a place. And the disk guard frees only
-the caches of a runner that is about to register, so a disk that another
-organisation's caches fill is freed when that organisation's runner starts again,
-after the job.
+the caches of a runner that is about to register, never those of the others while
+a job works. So when a place is free again and the disk of a runner's caches is
+at `runner_disk_soft_pct`, `gha-places` restarts that runner instead of giving its
+labels back, once each time, and its guard frees them. The janitor does not: it
+prunes only Docker.
 
 With fewer places than before, the converge first lets the runners that are left
 over finish their jobs and removes them, and then lowers the number.

@@ -106,7 +106,8 @@ it set up converges without anything being renamed.
 
 `runner_unit_description`, `runner_unit_exec_start_pre`,
 `runner_unit_exec_start` and `runner_unit_exec_stop_post` fill the vendor lines
-of the unit template.
+of the unit template. `runner_unit_exec_stop`, GitHub's only, fills the drop-in of
+each runner, and only with `runner_places`.
 
 ### The roles install static scripts and write the configuration they read
 
@@ -122,10 +123,10 @@ those read. The table names each script by its installed path; `<sbin>` is
 | `/usr/local/sbin/<sbin>-janitor` + timer                 | `roles/runner_host/files/runner-janitor.sh`    | daily Docker trim, measured on the homes' filesystem, and health check, then `vendor_janitor` |
 | `/usr/local/sbin/<sbin>-reboot-if-idle` + timer          | `roles/runner_host/files/runner-reboot-if-idle.sh` | reboots only 02:00–05:00, and only when no runner is busy (`runner_busy`: no worker in any runner unit's cgroup), at two looks 2 s apart. No PAT, so the same on both flavours |
 | `/usr/local/sbin/<sbin>-admin`                           | `roles/runner_host/files/runner-admin.sh`      | the on-box modes: `verify`, `diagnose`, `audit`, `reap`, `sandbox-probe`/`-relax`/`-off`, `drain [n…]`, `undrain [n…]`, `restart-idle [--outdated]`, `busy <n>`, `instances`; the global `--yes` answers every question |
-| `/usr/local/sbin/gha-jitconfig`, `gha-jitreap`           | `roles/runner_github/files/gha-jitconfig.sh`, `gha-jitreap.sh` | root-only; wait out any backoff and mint one single-use JIT config at the runner's registration, with that registration's PAT, adding `heavy` for runners 1..`GHA_HEAVY_RUNNERS`; count job-less cycles and delete the registration where it was minted (`<n>.reg`) |
+| `/usr/local/sbin/gha-jitconfig`, `gha-jitreap`           | `roles/runner_github/files/gha-jitconfig.sh`, `gha-jitreap.sh` | root-only; wait out any backoff and mint one single-use JIT config at the runner's registration, with that registration's PAT, adding `heavy` for runners 1..`GHA_HEAVY_RUNNERS`, and with `runner_places` give it its labels only after the registration; count job-less cycles and delete the registration where it was minted (`<n>.reg`) |
 | `/usr/local/libexec/runner-hardening/gha-run-ephemeral`  | `roles/runner_github/files/gha-run-ephemeral.sh` | `0755` root, outside the tree a job can write; hands `run.sh` the JIT config in `ACTIONS_RUNNER_INPUT_JITCONFIG`, never on its command line, runs exactly one job, and on a stop waits for `run.sh` to finish before it cleans up |
 | `/usr/local/sbin/gha-reset`                              | `roles/runner_github/files/gha-reset.sh`       | root-only; `gha-reset <n>`, called by `gha-jitconfig` when a runner is about to register at another registration than the one its record names: puts the runner's home, tool cache and tree aside, makes new ones, deletes the old ones, then writes the record. Touches nothing when something it needs is missing, and the runner then does not register. `gha-reset <n> leftovers`, from the janitor, deletes what an earlier one could not |
-| `/usr/local/sbin/gha-places` + `gha-places.service`      | `roles/runner_github/files/gha-places.sh`, `templates/gha-places.service.j2` | only with `runner_places`; once a second looks for a worker in every runner's cgroup, and while a place has one keeps the other organisations' runners of that place unregistered |
+| `/usr/local/sbin/gha-places` + `gha-places.service`      | `roles/runner_github/files/gha-places.sh`, `templates/gha-places.service.j2` | only with `runner_places`; once a second looks for a worker in every runner's cgroup, and while a place has one keeps the other organisations' runners of that place without labels at GitHub, so they get no job |
 | `/usr/local/libexec/runner-hardening/gha-job-started.sh` | `roles/runner_github/files/gha-job-started.sh` | only with `runner_places`; the runner's job-started hook, in which a job waits while its place is taken. Keeps its `.sh`: the runner picks the interpreter by it |
 | `/usr/local/sbin/azp-cycle`, `azp-register`              | `roles/runner_azure_devops/files/azp-cycle.sh`, `azp-register.sh` | root-only; the backoff before a cycle and the job-less count after it; registration as root (`AGENT_ALLOW_RUNASROOT=1`) in a pristine, root-owned unpack, the PAT in `VSTS_AGENT_INPUT_TOKEN`, then the tree handed to `azp<n>`; removal through the REST API by the ids in `/var/lib/runner-hardening/azp/<n>.json` |
 | `/usr/local/libexec/runner-hardening/azp-run-once`       | `roles/runner_azure_devops/files/azp-run-once.sh` | `./run.sh --once` as the agent user |
@@ -150,6 +151,9 @@ systemd starts gha-runner@N
                                                     (runner user; a root-owned script outside the job-writable
                                                      tree; reads the .jit, wipes _work, exports it as
                                                      ACTIONS_RUNNER_INPUT_JITCONFIG, ./run.sh -- exits after ONE job)
+  → ExecStop=-+… gha-jitreap labels N                (root; only with runner_places: takes the labels of an idle
+                                                     runner away before its listener is told to stop; after a
+                                                     job it does nothing)
   → ExecStopPost=+/usr/local/sbin/gha-jitreap N      (root; counts a job-less cycle unless the stop was
                                                      requested, then removes the registration)
   → Restart=always  → back to the top with a fresh registration and a fresh workspace
@@ -197,7 +201,7 @@ run-helper sets to 0 even on a terminated error.
 | `/etc/github-runner/registrations/main` | the `GHA_RUNNERS` the main registration keeps, on a host with further ones |
 | `/var/lib/runner-hardening/registered/gha<n>` | the registration runner `n` last worked for; `0600 root`. Missing, another one, or `-` (a reset that did not end): `gha-reset` before it registers |
 | `/etc/runner-hardening/gha<n>.env`      | with `runner_places`, the runner's `.env` with the hook, `0640 root:gha<n>`, mounted read-only over the one in its tree |
-| `/run/gha-runner/places/<p>`, `places.alive`, `<n>.place`, `<n>.rest`, `<n>.gone`, `<n>.minted` | with `runner_places`: who has each place (root-only), the service's sign of life, what runner `n` may know of its own place, that it rests, the registration the service deletes or has deleted and how far that is (id, invocation, `asked`, `gone` or `done`), the last epoch used in its name |
+| `/run/gha-runner/places/<p>`, `places.alive`, `<n>.place`, `<n>.rest`, `<n>.labels`, `<n>.off`, `<n>.minted` | with `runner_places`: who has each place (root-only), the service's sign of life, what runner `n` may know of its own place, that it rests, its registration and the labels `gha-jitconfig` gave it, the registration whose labels the service takes or has taken away (id, `asked` or `done`), the last epoch used in its name |
 | `/etc/azure-pipelines-agent/env`        | the Azure DevOps settings, `0600`; never a PAT                     |
 | `/opt/actions-runner/<n>`, `/opt/azure-pipelines-agent/<n>` | one instance tree per runner, owned by its user, `0750` |
 | `/home/<prefix><n>`                     | the runner's `$HOME`: package caches, SDKs, the rootless Docker data root; kept between jobs |
@@ -342,12 +346,25 @@ run-helper sets to 0 even on a terminated error.
   `runner_places`, `gha-places` is the only writer of the state in `lib.sh`'s
   PLACES section, and what it knows comes from the cgroups and systemd, never
   from a file a job can write. The order replaces a lock: it writes that the
-  door is closed and then reads the registrations; `gha-jitconfig` registers and
-  then reads the door. Keep both orders. It only ever asks systemd for
-  `try-restart`, so a stopped or drained runner stays down. `<n>.place`, the
-  hook and the job's log never say who has the place. When the service is
-  silent for `PLACES_STALE` seconds, runners register and jobs start: never
-  make a job wait for a service that is down.
+  door is closed and then reads `<n>.labels`; `gha-jitconfig` registers, reads
+  the door, gives the labels and then writes that file. Keep both orders. It only
+  ever asks systemd for `try-restart`, so a stopped or drained runner stays down.
+  `<n>.place`, the hook and the job's log never say who has the place. When the
+  service is silent for `PLACES_STALE` seconds, runners register and jobs start:
+  never make a job wait for a service that is down.
+- **Labels first, and never a deletion to empty a queue.** GitHub goes on giving
+  jobs to an idle runner for about a minute after its deletion; each waits 75
+  seconds, and is cancelled after three times. Once a runner's labels are gone it
+  gets none, at once. But a label in the body of `generate-jitconfig` is
+  `read-only` for ever, `self-hosted` too: `DELETE …/labels` answers 200 and
+  leaves it. So with places a runner registers with `GH_FIXED_LABEL` alone and gets
+  the others by `PUT …/labels`; never move them back into the registration.
+  `<n>.off` is written before the labels go and removed after they are back, so
+  every restart finds a runner without them; `verify` and the janitor ask GitHub.
+  A runner that stops loses its labels in `ExecStop`, before its listener goes;
+  `<n>.labels` goes with them, so `ExecStopPost` does not ask again and the service
+  cannot give them back. `gha-places` measures the disk only when a place opens,
+  and restarts a runner for it only at `done`: never in the loop of each second.
 - **A runner never carries one organisation's files to another.** `gha-reset`
   sets the record to `-` first and writes it last, after `sync`, so an interrupted
   reset starts over (a *missing* record is one `worked_for.yaml` may fill in). A

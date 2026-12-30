@@ -33,6 +33,7 @@
         runner_unit_description: 'Ephemeral GitHub Actions runner %i'
         runner_unit_exec_start_pre: ['+/usr/local/sbin/gha-jitconfig %i']
         runner_unit_exec_start: '/usr/local/libexec/runner-hardening/gha-run-ephemeral %i'
+        runner_unit_exec_stop: ['-+/usr/bin/timeout -k 5 20 /usr/local/sbin/gha-jitreap labels %i']
         runner_unit_exec_stop_post: ['+/usr/local/sbin/gha-jitreap %i']
         runner_heavy_env: {}
         runner_instance_env: {}

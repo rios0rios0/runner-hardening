@@ -167,6 +167,18 @@ runner_dir()       { printf '%s/%s\n' "$RUNNER_BASE" "$1"; }
 # whatever a reset clears must be the tree this runner's jobs could write.
 runner_home()      { printf '%s/%s\n' "${RUNNER_HOME_ROOT:-/home}" "$(runner_user "$1")"; }
 runner_toolcache() { printf '%s%s\n' "${RUNNER_TOOLCACHE_PREFIX:-/opt/hostedtoolcache-}" "$(runner_user "$1")"; }
+# How full the disk of <path> is, in percent; 0 when df does not say.
+use_pct()          { local p; p=$(df --output=pcent "$1" 2>/dev/null | tail -1 | tr -dc '0-9'); echo "${p:-0}"; }
+# caches_pct <n> - the fuller of the filesystems runner n's caches live on: one
+# disk on most boxes, but /home and /opt can be separate.
+caches_pct() {
+  local d p w=0
+  for d in "$(runner_home "$1")" "$(runner_toolcache "$1")"; do
+    p=$(use_pct "$d")
+    if (( p > w )); then w=$p; fi
+  done
+  echo "$w"
+}
 runner_uid()       { id -u "$(runner_user "$1")" 2>/dev/null; }
 unit_of()          { printf '%s@%s.service\n' "$RUNNER_UNIT" "$1"; }
 dropin_dir()       { printf '%s/%s.d\n' "${RUNNER_SYSTEMD_DIR:-/etc/systemd/system}" "$(unit_of "$1")"; }
@@ -468,9 +480,10 @@ wait_out_backoff() {
 # A place is the right to run one job. With runner_places: P, every
 # registration has one runner in each of the P places, all of them waiting for
 # work, and as soon as one gets a job the others of its place leave the queue
-# until that job ends. One root service, <sbin>-places, decides: it looks for
-# the workers in the units' cgroups each second and is the only writer of the
-# state below. Everything else only reads it, through these functions.
+# until that job ends: they lose their labels at GitHub, and keep their
+# listeners. One root service, <sbin>-places, decides: it looks for the workers
+# in the units' cgroups each second and is the only writer of the state below.
+# Everything else only reads it, through these functions.
 #
 #   places/<p>     root-only. One line, "<door> <holder> <invocation> <start>
 #                  <since> <last> <until>": the door is closed while a job's
@@ -484,15 +497,17 @@ wait_out_backoff() {
 #                  other runners of a place are other organisations'.
 #   <n>.rest       runner n's unit is up and registers nowhere, because its
 #                  place is taken
-#   <n>.gone       "<registration id> <invocation> <asked|gone|done>": the service
-#                  is about to delete that registration, or has, and the listener
-#                  that ran in that invocation is still to be restarted, or is not
+#   <n>.labels     "<registration id> <labels>": gha-jitconfig has registered
+#                  runner n and given it these labels
+#   <n>.off        "<registration id> <asked|done>": the service has taken them
+#                  away, or has asked GitHub to and does not know the answer
 #
 # Every time is uptime, not the clock: a clock that jumps must neither free a
 # place nor make a live service look dead.
 #
 # A service that does not answer for PLACES_STALE seconds has no say any more:
-# resting runners register again and waiting jobs start. Two jobs beside each
+# resting runners register again, waiting jobs start, and a runner that starts
+# gives the others of its place their labels back. Two jobs beside each
 # other under the memory cap are better than a job that waits for ever.
 # ===========================================================================
 PLACES_STALE=30

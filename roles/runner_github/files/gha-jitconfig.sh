@@ -50,10 +50,14 @@ runner_labels() {
 # registers nowhere. Its unit still comes up and rests in ExecStart
 # (gha-run-ephemeral): a job may take hours, and ExecStartPre has 15 minutes.
 #
-# No lock is needed between this and the places service, only an order. The
-# service writes that the door is closed, and then reads the registrations it
-# must delete. This registers, writes the id, and then reads the door again.
-# Whichever comes second sees the other.
+# It registers with one label that no job asks for, and gets its own afterwards:
+# only those can be taken away again (GH_FIXED_LABEL in vendor.sh), which is how
+# the places service takes a runner out of its queue.
+#
+# No lock is needed between this and the service, only an order. This registers,
+# reads the door again, gives the labels, and then writes <n>.labels. The service
+# writes that the door is closed, and then takes the labels away wherever it
+# finds that file, now or at a later look. So it never comes before the labels.
 # ===========================================================================
 
 # rest <n> - ends this start without a registration
@@ -92,6 +96,26 @@ await_turn() {
     sleep 1
   done
   return 0
+}
+
+# labels_back <n> - nobody answers for the places, and runner n's own job is over:
+# gives the others of its place the labels back that the service took away and
+# cannot give back now. One that this misses, verify and the janitor see.
+labels_back() {
+  local n="$1" m id labels reg dir
+  dir="$(run_dir)"
+  for (( m = $(place_of "$n"); m <= RUNNER_COUNT; m += RUNNER_PLACES )); do
+    (( m != n )) && [[ -e "${dir}/${m}.off" ]] || continue
+    id=""; labels=""; reg=""
+    { read -r id labels < "${dir}/${m}.labels"; read -r reg < "${dir}/${m}.reg"; } 2>/dev/null || true
+    [[ "$id" =~ ^[0-9]+$ && -n "$labels" ]] || continue
+    if ! gh_load "$reg" || [[ -z "$GHA_PAT" ]]; then continue; fi
+    # shellcheck disable=SC2034  # gh_api's, in vendor.sh
+    GH_TIMEOUT=20
+    gh_labels "$id" "$labels"
+    echo "${0##*/}: runner ${m}: labels given back, GitHub's answer: $(gh_answer)"
+    if [[ "$GH_CODE" == 200 ]]; then rm -f "${dir}/${m}.off"; fi
+  done
 }
 
 # unique_epoch <n> -> EPOCH, the seconds since 1970 this registration's name
@@ -133,7 +157,7 @@ load_registration() {
 run_reset() { nsenter --target 1 --mount -- /usr/local/sbin/gha-reset "$1"; }
 
 main() {
-  local n="${1:-}" u labels body resp jit f key place
+  local n="${1:-}" u labels fixed body resp jit f key place id
   [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "usage: ${0##*/} <runner-number>"
   load_host_env || die "cannot read ${RUNNER_HOST_ENV:-/etc/runner-hardening/host.env}"
   load_vendor
@@ -166,6 +190,7 @@ main() {
       continue
     fi
     await_turn "$n" || rest "$n"
+    if places_on && ! places_alive; then labels_back "$n"; fi
     load_registration "$n"
     if [[ "$(gh_registration_key)" == "$key" ]]; then break; fi
   done
@@ -192,12 +217,14 @@ main() {
   place="$n"
   if places_on; then place=$(place_of "$n"); fi
   labels=$(runner_labels "$place" "$GHA_LABELS" "${GHA_HEAVY_RUNNERS:-1}")
+  fixed="$labels"
+  if places_on; then fixed="$GH_FIXED_LABEL"; fi
 
   unique_epoch "$n"
   body=$(jq -Rc \
     --arg n "${RUNNER_NAME_PREFIX}-${n}-${EPOCH}" \
     --argjson g "$GHA_GROUP_ID" \
-    '{name:$n, runner_group_id:$g, labels:split(","), work_folder:"_work"}' <<<"$labels")
+    '{name:$n, runner_group_id:$g, labels:split(","), work_folder:"_work"}' <<<"$fixed")
 
   resp=$(curl --config "$ADDRESS" -fsS --max-time 60 -X POST \
     -H @"$AUTH" \
@@ -225,10 +252,27 @@ main() {
     chmod 0600 "$(run_dir)/${n}.id" 2>/dev/null || true
   fi
 
-  # The second half of the order above: somebody else of this place may have
-  # been given a job while GitHub answered. The service, or gha-jitreap when
-  # this unit stops, deletes the registration that no listener will ever use.
-  if place_taken "$n"; then rest "$n"; fi
+  places_on || return 0
+  # shellcheck disable=SC2034  # gh_api's, in vendor.sh
+  GH_TIMEOUT=20
+  id="$(cat "$(run_dir)/${n}.id" 2>/dev/null || true)"
+  [[ "$id" =~ ^[0-9]+$ ]] || die "the id of runner ${n}'s registration could not be kept, so it gets no labels"
+  # Somebody else of this place may have been given a job while GitHub answered.
+  # No listener will ever use this registration, and GitHub never gave it a job:
+  # it has no label yet that one asks for. If it cannot be deleted here,
+  # gha-jitreap does it when this unit stops.
+  if place_taken "$n"; then
+    gh_api DELETE "$(gh_runners_path)/${id}"
+    echo "${0##*/}: runner ${n}: registration deleted before it had labels, GitHub's answer: $(gh_answer)"
+    if [[ "$GH_CODE" == 204 ]]; then rm -f "$(run_dir)/${n}.id"; fi
+    rest "$n"
+  fi
+  gh_labels "$id" "$labels"
+  echo "${0##*/}: runner ${n}: labels given, GitHub's answer: $(gh_answer)"
+  [[ "$GH_CODE" == 200 ]] || die "runner ${n} got no labels, so it would get no job"
+  # Whole or not at all: the service reads it at any moment.
+  (umask 077; printf '%s %s\n' "$id" "$labels" > "$(run_dir)/${n}.labels.new")
+  mv -f "$(run_dir)/${n}.labels.new" "$(run_dir)/${n}.labels"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then

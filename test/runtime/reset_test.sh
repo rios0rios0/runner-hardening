@@ -75,6 +75,12 @@ rows=$(tac "$f" | awk -v d="$3" '!gone && $5 == d { gone = 1; next } { print }' 
 EOP
   printf '#!/usr/bin/env bash\nprintf "fusermount3 %%s\\n" "$*" >> "${STANDIN_STATE:?}/calls.log"\n' > "$BOX/bin/fusermount3"
   chmod 0755 "$BOX/bin/umount" "$BOX/bin/fusermount3"
+  # Notes whether the runner's journal was still there.
+  cat > "$BOX/bin/journalctl" <<'EOP'
+#!/usr/bin/env bash
+echo "journalctl $* $(find "${STANDIN_STATE%/state}/journal" -name 'user-*' | wc -l)" >> "${STANDIN_STATE:?}/calls.log"
+EOP
+  chmod 0755 "$BOX/bin/journalctl"
   cat > "$BOX/bin/ipcrm" <<'EOP'
 #!/usr/bin/env bash
 printf 'ipcrm %s\n' "$*" >> "${STANDIN_STATE:?}/ipc.log"
@@ -155,6 +161,7 @@ it_leaves_nothing_of_the_last_organisation() {
   assert_eq "should remove its mail and nobody else's" "no yes" "$(exists "$BOX/mail/gha1") $(exists "$BOX/mail/gha2")"
   assert_eq "should remove its journal and nobody else's" "no yes" \
     "$(exists "$BOX/journal/m/user-${NOBODY}.journal") $(exists "$BOX/journal/m/system.journal")"
+  assert_eq "should have journald open a new one once it is gone" "journalctl --rotate 0" "$(grep '^journalctl' "$BOX/state/calls.log")"
   assert_eq "should record whom it works for now" "second-org" "$(cat "$RECORD1")"
   assert_eq "should make them as a converge does, whatever a job had opened" "750 700 750" "$(stat -c %a "$HOME1" "$TOOLS1" "$TREE1" | paste -sd' ')"
   assert_eq "should have deleted what it put aside" "0" "$(aside)"

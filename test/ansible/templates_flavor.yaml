@@ -17,6 +17,7 @@
     runner_unit_description: "{{ test_flavor.value.runner_unit_description }}"
     runner_unit_exec_start_pre: "{{ test_flavor.value.runner_unit_exec_start_pre }}"
     runner_unit_exec_start: "{{ test_flavor.value.runner_unit_exec_start }}"
+    runner_unit_exec_stop: "{{ test_flavor.value.runner_unit_exec_stop | default([]) }}"
     runner_unit_exec_stop_post: "{{ test_flavor.value.runner_unit_exec_stop_post }}"
     runner_heavy_env: "{{ test_flavor.value.runner_heavy_env }}"
     runner_instance_env: "{{ test_flavor.value.runner_instance_env }}"
@@ -211,6 +212,7 @@
       - ['the vendor pre-start lines follow the guard, in order', "{{ _pre[1:] == runner_unit_exec_start_pre | map('regex_replace', '^', 'ExecStartPre=') | list }}"]
       - ['ExecStart is the vendor one-job wrapper, once', "{{ _unit | select('match', '^ExecStart=') | list == ['ExecStart=' ~ runner_unit_exec_start] }}"]
       - ['the vendor post-stop lines are there, in order', "{{ _unit | select('match', '^ExecStopPost=') | list == runner_unit_exec_stop_post | map('regex_replace', '^', 'ExecStopPost=') | list }}"]
+      - ['nothing runs before the runner is told to stop: that is for a host with places', "{{ (_unit + _drop1 + _drop2) | select('match', '^ExecStop=') | list | length == 0 }}"]
       - ['a runner comes back one second after its job', "{{ _unit | select('match', '^RestartSec=') | list == ['RestartSec=1'] }}"]
       - ['systemd never backs a healthy runner off (no RestartSteps or RestartMaxDelaySec)', "{{ _unit | select('match', '^[^#]*(RestartSteps|RestartMaxDelaySec)') | list | length == 0 }}"]
       - ['an OOM kill fails the step, not the runner (OOMPolicy=continue, once)', "{{ _unit | select('equalto', 'OOMPolicy=continue') | list | length == 1 }}"]
