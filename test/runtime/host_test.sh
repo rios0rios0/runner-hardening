@@ -657,13 +657,14 @@ go_cache() {
   G="${H}/.cache/go-build"
   put "${G}/0a/0a1-a"; put "${G}/0a/0a2-d"
   put "${G}/0a/0a3-d/tool"                               # an executable: a folder
-  put "${G}/0b/0b1-a"; put "${G}/0b/0b2-d"; put "${G}/0b/0b3-d/tool"
+  put "${G}/0b/0b1-a"; put "${G}/0b/0b2-d"; put "${G}/0b/0b3-d/tool-d"
   put "${G}/ff/ff1-a"; put "${G}/ff/ff2-d"               # used now
   put "${G}/0a/other"; put "${G}/README"; put "${G}/trim.txt"; put "${G}/testexpire.txt"
   put "${G}/fuzz/example.com/x-a"; put "${G}/fuzz/x-d"; put "${G}/x-a"
-  touch -d '90 days ago' "${G}/0a/other" "${G}/0b/0b3-d/tool" "${G}"/{README,trim.txt,testexpire.txt,x-a} \
+  touch -d '90 days ago' "${G}/0a/other" "${G}/0b/0b3-d/tool-d" "${G}"/{README,trim.txt,testexpire.txt,x-a} \
     "${G}/fuzz/example.com/x-a" "${G}/fuzz/x-d" "${G}/fuzz/example.com"
   touch -d '2970 minutes ago' "${G}"/0a/0a*
+  touch -a "${G}"/0a/0a*                                 # read now, which is no use to Go
   touch -d '2910 minutes ago' "${G}"/0b/0b*
 }
 
@@ -680,7 +681,7 @@ it_trims_the_go_build_cache_entry_by_entry() {
     "other" "$(ls -A "${G}/0a")"
   assert_eq "should keep a Go cache entry until two days and Go's hour are over" \
     "0b1-a 0b2-d 0b3-d" "$(cd "${G}/0b" && echo *)"
-  assert_eq "should judge an executable by its folder, not by the file in it" "yes" "$(exists "${G}/0b/0b3-d/tool")"
+  assert_eq "should judge an executable by its folder, not by the file in it" "yes" "$(exists "${G}/0b/0b3-d/tool-d")"
   assert_eq "should keep the Go cache entries in use" "ff1-a ff2-d" "$(cd "${G}/ff" && echo *)"
   assert_eq "should keep the loose files of the Go cache" \
     "README testexpire.txt trim.txt x-a" "$(cd "$G" && LC_ALL=C find . -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | xargs)"
@@ -750,7 +751,7 @@ it_never_trims_the_go_build_cache_through_a_link
 
 it_leaves_a_go_build_cache_on_another_disk_or_on_the_keep_list() {
   # given a Go cache on another disk than the home, and one the operator keeps
-  local G disk keep fuzz
+  local G disk keep above fuzz
   fresh_runner; go_cache
   guard_probe 'stat() { if [[ "$*" == *go-build ]]; then echo 2; else echo 1; fi; }; evict_stale_go_builds' >/dev/null
   disk=$(exists "${G}/0a/0a1-a")
@@ -759,14 +760,18 @@ it_leaves_a_go_build_cache_on_another_disk_or_on_the_keep_list() {
   # when the step runs
   guard_probe 'evict_stale_go_builds' >/dev/null
   keep=$(exists "${G}/0a/0a1-a")
+  fresh_runner RUNNER_HOME_KEEP=".cache"; go_cache
+  guard_probe 'evict_stale_go_builds' >/dev/null
+  above=$(exists "${G}/0a/0a1-a")
   fresh_runner RUNNER_HOME_KEEP=".cache/go-build/fuzz"; go_cache
   guard_probe 'evict_stale_go_builds' >/dev/null
   fuzz="$(exists "${G}/0a/0a1-a") $(exists "${G}/fuzz/x-d")"
 
-  # then neither loses an entry, and one that is kept only in part loses its
-  # old ones
+  # then none of them loses an entry, and one that is kept only in part loses
+  # its old ones
   assert_eq "should leave a Go cache on another disk, which frees nothing here" "yes" "$disk"
   assert_eq "should leave a Go cache the operator chose to keep" "yes" "$keep"
+  assert_eq "should leave a Go cache in a .cache the operator chose to keep" "yes" "$above"
   assert_eq "should still trim a Go cache of which the operator keeps only the fuzz folder" "no yes" "$fuzz"
 }
 it_leaves_a_go_build_cache_on_another_disk_or_on_the_keep_list
@@ -874,6 +879,23 @@ it_takes_a_trust_level_it_does_not_know_as_untrusted() {
   assert_eq "should reset a runner whose trust level is not exactly internal" "no" "$(exists "${H}/.gitconfig")"
 }
 it_takes_a_trust_level_it_does_not_know_as_untrusted
+
+it_resets_an_untrusted_runner_beside_an_older_library() {
+  # given an untrusted runner, and an older lib.sh beside this guard, which sets
+  # no default for a setting that host.env does not name
+  fresh_runner RUNNER_TRUST=untrusted
+  put "${H}/.gitconfig"
+
+  # when the guard readies it for its next job
+  guard_main 'use_pct() { echo 10; }
+              eval "newer_$(declare -f load_host_env)"
+              load_host_env() { newer_load_host_env && unset RUNNER_GO_CACHE_DAYS; }' >/dev/null 2>&1
+
+  # then it is reset all the same
+  assert_eq "should reset an untrusted runner beside a library that does not know a setting" \
+    "no" "$(exists "${H}/.gitconfig")"
+}
+it_resets_an_untrusted_runner_beside_an_older_library
 
 # daemon_unit - runner 1's rootless daemon unit and the link that enables it,
 # as dockerd-rootless-setuptool.sh leaves them; UNIT and REF name the unit and

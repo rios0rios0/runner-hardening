@@ -450,7 +450,9 @@ guard_init() {
   load_host_env || return 1
   SOFT="$RUNNER_DISK_SOFT"   # the janitor's soft threshold, read the same way
   STALE_DAYS="$RUNNER_STALE_DAYS"   # unread this long, a cache entry is not earning its space
-  GO_CACHE_DAYS="$RUNNER_GO_CACHE_DAYS"   # the same, for one entry of Go's build cache
+  # The same, for one entry of Go's build cache. An older lib.sh sets no default,
+  # and an unset name would end the guard before it resets an untrusted runner.
+  GO_CACHE_DAYS="${RUNNER_GO_CACHE_DAYS:-2}"
   RUID=$(runner_uid "$N") || return 1
   H=$(runner_home "$N")
   TC=$(runner_toolcache "$N")
