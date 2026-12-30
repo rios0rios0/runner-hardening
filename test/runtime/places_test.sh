@@ -6,8 +6,10 @@
 #
 # What stands in for a box, beyond harness.sh:
 #   - GitHub: a curl that keeps its registrations as files, checks the token of
-#     each request, and answers a deletion as GitHub does: 204, 404, or 422
-#     while the runner has a job. gh_down <org> takes it away for one.
+#     each request, and answers as GitHub does. A deletion: 204, 404, or 422
+#     while the runner has a job. Labels: those given with the registration are
+#     read-only for ever, and only the others can be set (200, 404 without a
+#     registration) or taken away. gh_down <org> takes it away for one.
 #   - systemd: up, over and systemd_settles start and end a unit's cycle the
 #     way it does, running the real ExecStartPre and ExecStopPost helpers.
 #   - time: a file with the seconds since the boot (RUNNER_UPTIME_FILE), and a
@@ -36,7 +38,7 @@ runner_uid() { printf '%s\n' "$(( 70000 + $1 ))"; }
 [[ -d "${WORK:-}" && "${BOX:-}" == "${WORK}/box" ]] || { fail "places_test.sh" "there is no scratch box"; exit 1; }
 RUN="${BOX}/run/gha-runner"
 readonly WORK BOX RUN
-ORGS=(your-org second-org third-org)
+ORGS=(your-org second-org third-org fourth-org)
 
 # ---- the box ---------------------------------------------------------------
 
@@ -99,7 +101,7 @@ while (( $# )); do
   esac
   shift
 done
-org="${url#*/orgs/}"; org="${org%%/*}"; id="${url##*/}"
+org="${url#*/orgs/}"; org="${org%%/*}"; id="${url##*/runners/}"; id="${id%%\?*}"
 answer() { # <code> <body>
   printf '%s %s %s -> %s\n' "$m" "$org" "$id" "$1" >> "${state}/api.log"
   if [[ -n "$out" ]]; then printf '%s' "$2" > "$out"; else printf '%s' "$2"; fi
@@ -111,34 +113,43 @@ if [[ -e "${state}/down.${org}" ]]; then
   printf '%s %s %s -> down\n' "$m" "$org" "$id" >> "${state}/api.log"
   exit 28
 fi
+if [[ -e "${state}/refuses.${org}" ]]; then answer 403 '{}'; fi
 [[ "$token" == "fixture-token-placeholder-${org}" ]] || { echo "${org} got ${token}" >> "${state}/wrong-token.log"; answer 401 '{}'; }
 case "$m" in
   POST)
     name=$(jq -r .name <<<"$body")
     grep -qsx "name=${name}" "${state}"/gh/*."$org" && answer 409 '{"message":"Already exists"}'
     n=$(( $(cat "${state}/last-id" 2>/dev/null || echo 100) + 1 )); echo "$n" > "${state}/last-id"
-    printf 'name=%s\nlabels=%s\n' "$name" "$(jq -c .labels <<<"$body")" > "${state}/gh/${n}.${org}"
+    printf 'name=%s\nfixed=%s\n' "$name" "$(jq -c .labels <<<"$body")" > "${state}/gh/${n}.${org}"
     printf '%s\n' "$name" >> "${state}/names.log"
     [[ -x "${state}/after-post" ]] && "${state}/after-post"
     answer 201 "{\"encoded_jit_config\":\"fixture-jit-placeholder\",\"runner\":{\"id\":${n}}}" ;;
-  DELETE)
-    f="${state}/gh/${id}.${org}"
+  PUT|DELETE)
+    f="${state}/gh/${id%/labels}.${org}"
     [[ -e "$f" ]] || answer 404 '{}'
+    if [[ "$id" == */labels ]]; then
+      sed -i '/^labels=/d' "$f"
+      if [[ "$m" == PUT ]]; then printf 'labels=%s\n' "$(jq -c .labels <<<"$body")" >> "$f"; fi
+      [[ -x "${state}/after-labels" ]] && "${state}/after-labels"
+      answer 200 '{"labels":[]}'
+    fi
     grep -qx busy "$f" && answer 422 '{"message":"is currently running a job and cannot be deleted"}'
     rm -f "$f"
-    [[ -x "${state}/after-delete" ]] && "${state}/after-delete"
     answer 204 '' ;;
   GET)
     [[ "$url" == *"page=1" ]] || answer 200 '{"runners":[]}'
     list=$(for f in "${state}"/gh/*."$org"; do [[ -e "$f" ]] || continue
-      i="${f##*/}"; jq -nc --arg n "$(sed -n 's/^name=//p' "$f")" --argjson i "${i%%.*}" '{id:$i,name:$n,status:"online"}'; done | jq -sc '{runners:.}')
+      i="${f##*/}"; jq -nc --arg n "$(sed -n 's/^name=//p' "$f")" --argjson i "${i%%.*}" \
+        --argjson f "$(sed -n 's/^fixed=//p' "$f")" --argjson l "$(sed -n 's/^labels=//p' "$f" | grep . || echo '[]')" \
+        '{id:$i,name:$n,status:"online",labels:([$f[]|{name:.,type:"read-only"}]+[$l[]|{name:.,type:"custom"}])}'; done | jq -sc '{runners:.}')
     answer 200 "$list" ;;
 esac
 EOF
   chmod 0755 "$BOX/bin/curl"
 }
 gh_down() { : > "$BOX/state/down.$1"; }
-gh_up()   { rm -f "$BOX/state/down.$1"; }
+gh_up()   { rm -f "$BOX/state/down.$1" "$BOX/state/refuses.$1"; }
+gh_refuses() { : > "$BOX/state/refuses.$1"; }
 api()     { cat "$BOX/state/api.log" 2>/dev/null; }
 count_api() { grep -c "$1" "$BOX/state/api.log" 2>/dev/null || true; }
 
@@ -156,7 +167,11 @@ EOF
 unit()  { printf 'gha-runner@%s.service\n' "$1"; }
 sub()   { cat "$BOX/state/props/$(unit "$1").SubState" 2>/dev/null; }
 rests() { exists "$RUN/$1.rest"; }
-queued() { # <n> -> is runner n in its organisation's queue?
+queued() { # <n> -> does GitHub give runner n jobs? With a registration, and with labels.
+  local id; id=$(cat "$RUN/$1.id" 2>/dev/null)
+  if [[ -n "$id" ]] && grep -qs '^labels=' "$BOX/state/gh/${id}".*; then echo yes; else echo no; fi
+}
+registered() { # <n> -> has it a registration at all?
   local id; id=$(cat "$RUN/$1.id" 2>/dev/null)
   if [[ -n "$id" ]] && compgen -G "$BOX/state/gh/${id}.*" >/dev/null; then echo yes; else echo no; fi
 }
@@ -171,7 +186,7 @@ advance() { printf '%s.00 0.00\n' "$(( $(now) + $1 ))" > "$BOX/state/uptime"; }
 service_starts() {
   UIDS=(); W_PID=(); W_START=(); W_INV=(); TOLD=(); WRITTEN=()
   DOOR=(); HOLDER=(); INV=(); START=(); SINCE=(); LAST=(); TURN_END=(); GONE=()
-  DROP_PID=(); DROP_AT=(); DROP_WAIT=(); DROP_SAID=(); ENV_PID=()
+  ASK_PID=(); ASK_AT=(); ASK_WAIT=(); ASK_SAID=(); ENV_PID=()
   setup
   look >> "$BOX/state/service.log" 2>&1
 }
@@ -183,7 +198,7 @@ seconds() {
   for (( i = 0; i < $1; i++ )); do
     advance 1
     look >> "$BOX/state/service.log" 2>&1
-    for pid in ${DROP_PID[@]+"${DROP_PID[@]}"}; do
+    for pid in ${ASK_PID[@]+"${ASK_PID[@]}"}; do
       while kill -0 "$pid" 2>/dev/null; do read -rt 0.01 <> <(:) || true; done
     done
   done
@@ -308,28 +323,32 @@ it_lets_one_job_in_and_the_others_out_of_their_queues() {
   # when the first organisation's runner gets a job
   job 1; settle
 
-  # then the other one leaves its queue and rests, its unit still up, and it is
-  # GitHub that was asked, with its own organisation's token
+  # then the other one leaves its queue: its labels go, its registration and its
+  # listener stay, and GitHub was asked with its own organisation's token
   assert_eq "should give the place to the runner with the job" "1" "$(holder 1)"
   assert_eq "should take the other runner out of its queue" "yes no" "$(queues)"
-  assert_eq "should leave the other runner's unit up, resting" "yes running" "$(rests 2) $(sub 2)"
-  assert_contains "should delete the other registration at its own organisation" "$(api)" "DELETE second-org 102 -> 204"
+  assert_eq "should leave the other runner's listener up, registered" "yes no running" "$(registered 2) $(rests 2) $(sub 2)"
+  assert_contains "should take its labels away at its own organisation" "$(api)" "DELETE second-org 102/labels -> 200"
+  assert_eq "should delete no registration, which GitHub would go on giving jobs to" "0" "$(count_api 'DELETE .*-> 204')"
+  assert_contains "should write GitHub's answer to the journal" "$(cat "$BOX/state/service.log")" "runner 2: labels taken away, GitHub's answer: 200"
   assert_eq "should never send a token to another organisation" "no" "$(exists "$BOX/state/wrong-token.log")"
-  assert_eq "should never restart the runner that works" "" "$(grep -x 1 "$BOX/state/restarted")"
+  assert_eq "should restart no runner" "no" "$(exists "$BOX/state/restarted")"
 
   # when an hour goes by and the job ends
   seconds 40
   local calls; calls=$(api | wc -l)
-  assert_eq "should ask GitHub nothing while a runner rests" "3" "$calls"
+  assert_eq "should ask GitHub nothing more while the job works" "5" "$calls"
   job_ends 1; seconds 1; systemd_settles
 
-  # then the other one is back before the first has cleaned up
-  assert_eq "should let the other runner register while the first cleans up" "yes" "$(queued 2)"
+  # then the other one is back before the first has cleaned up, with the same
+  # registration
+  assert_eq "should give the labels back while the first cleans up" "yes 102" "$(queued 2) $(cat "$RUN/2.id")"
+  assert_contains "should write that answer to the journal too" "$(cat "$BOX/state/service.log")" "runner 2: labels given back, GitHub's answer: 200"
   again 1; seconds 1
   assert_eq "should have both runners in their queues again" "yes yes" "$(queues)"
-  # Two at first, then the four of one job: a registration and a deletion for the
-  # runner that worked, as on any host, and the same for the one that did not.
-  assert_eq "should cost two requests a job for each other organisation" "6" "$(api | wc -l)"
+  # Four at first, then the five of one job: a deletion, a registration and its
+  # labels for the runner that worked, and two for the labels of the other one.
+  assert_eq "should cost two requests a job for each other organisation, and one more" "9" "$(api | wc -l)"
 }
 it_lets_one_job_in_and_the_others_out_of_their_queues
 
@@ -343,13 +362,13 @@ it_makes_a_job_that_came_too_late_wait_and_then_lets_it_in() {
   local first second
   first=$(hook 1 5); second=$(hook 2 5)
 
-  # then the older worker works, the other waits in its hook, GitHub refused to
-  # delete its runner, and its unit was left alone
+  # then the older worker works, the other waits in its hook, and its runner was
+  # left alone
   assert_eq "should give the place to the job that started first" "1" "$(holder 1)"
   assert_eq "should let the job of the place start without a word" "" "$first"
   assert_contains "should keep the other job in its hook" "$second" "WAITS"
   assert_contains "should say why the job waits" "$second" "This host is finishing another job. This one starts right after it."
-  assert_eq "should not ask for a registration whose runner has a job" "0" "$(count_api DELETE)"
+  assert_eq "should not ask for the labels of a runner that has a job" "0" "$(count_api DELETE)"
   assert_eq "should not touch the unit of a runner with a job" "no" "$(exists "$BOX/state/restarted")"
 
   # when the first job ends, but its runner still cleans up
@@ -367,23 +386,60 @@ it_makes_a_job_that_came_too_late_wait_and_then_lets_it_in() {
 }
 it_makes_a_job_that_came_too_late_wait_and_then_lets_it_in
 
-it_leaves_a_runner_whose_job_is_on_its_way() {
-  # given a runner GitHub has given a job, whose worker is not there yet
-  places_box 1 2; all_up; seconds 1
-  job 1
-  echo busy >> "$BOX/state/gh/$(cat "$RUN/2.id").second-org"
+it_runs_a_job_that_arrives_after_the_labels_are_gone() {
+  # given a runner whose labels are gone, or go in this very moment, and a job
+  # that GitHub gives it all the same
+  local when got="" said
+  for when in before after; do
+    places_box 1 2; all_up; seconds 1; job 1
+    if [[ "$when" == after ]]; then settle; fi
+    echo busy >> "$BOX/state/gh/$(cat "$RUN/2.id").second-org"
+    seconds 10; systemd_settles
 
-  # when the service tries to take it out of its queue
-  seconds 10; systemd_settles
+    # when its worker is there, and the first job works on for an hour
+    worker 2; seconds 3600
+    said=$(hook 2 3)
+    got+="${said##*$'\n'} $(registered 2) $(count_api 'DELETE second-org.*\(204\|422\)') $(exists "$BOX/state/restarted")|"
 
-  # then GitHub's refusal is taken for an answer: no restart, and no new
-  # request each second
-  assert_eq "should ask once and then wait" "1" "$(count_api 'DELETE.*422')"
-  assert_eq "should not restart a runner whose job is on its way" "no" "$(exists "$BOX/state/restarted")"
-  worker 2; seconds 1
-  assert_contains "should make that job wait in its hook" "$(hook 2 3)" "WAITS"
+    # and when the first job is over
+    job_ends 1; seconds 1; over 1; seconds 1
+    got+="$(holder 1) $(hook 2 3)|"
+  done
+
+  # then it waited in its hook, nobody asked for its registration or restarted
+  # its unit, and it has the place next
+  assert_eq "should keep the job and run it next" "WAITS yes 0 no|2 The host is free. This job starts now.|WAITS yes 0 no|2 The host is free. This job starts now.|" \
+    "$(sed 's/|2 |/|2 The host is free. This job starts now.|/g' <<<"$got")"
 }
-it_leaves_a_runner_whose_job_is_on_its_way
+it_runs_a_job_that_arrives_after_the_labels_are_gone
+
+it_registers_with_a_label_that_no_job_asks_for() {
+  # given a host with two places, whose first one takes heavy jobs
+  places_box 2 1
+
+  # when its runners register
+  all_up
+
+  # then only the labels that came later are the ones that jobs ask for: GitHub
+  # never lets go of one that is given with the registration
+  assert_eq "should give no label with the registration that a job asks for" \
+    'fixed=["not-for-jobs"] labels=["self-hosted","heavy"] fixed=["not-for-jobs"] labels=["self-hosted"]' \
+    "$(grep -hv '^name=' "$BOX/state/gh/101.your-org" "$BOX/state/gh/102.your-org" | paste -sd' ')"
+  assert_contains "should write GitHub's answer to the journal" "$(cat "$BOX/state/journal.1")" "runner 1: labels given, GitHub's answer: 200"
+
+  # given a GitHub that registers a runner and gives it no labels
+  places_box 1 1
+  printf '#!/usr/bin/env bash\n: > "%s"\n' "$BOX/state/refuses.your-org" > "$BOX/state/after-post"; chmod 0755 "$BOX/state/after-post"
+
+  # when it starts
+  up 1
+
+  # then no listener waits for jobs that cannot come: the start fails, and counts
+  assert_eq "should not start a listener without labels" "1 no" "${START_STATUS} $(exists "$RUN/1.labels")"
+  rm -f "$BOX/state/after-post"; gh_up your-org; over 1
+  assert_eq "should delete that registration and wait before the next" "no 1" "$(exists "$BOX/state/gh/101.your-org") $(cat "$RUN/1.fails")"
+}
+it_registers_with_a_label_that_no_job_asks_for
 
 it_sees_a_door_that_closes_while_a_runner_registers() {
   # given a runner that registers in the very moment in which the other gets a job
@@ -401,14 +457,26 @@ EOF
   # then it looks at the door once more, and rests without starting a listener
   assert_eq "should rest when the door closed meanwhile" "yes" "$(rests 2)"
   assert_eq "should leave no registration for a listener to use" "no" "$(exists "$RUN/2.jit")"
-  assert_eq "should know which registration is still to be deleted" "102" "$(cat "$RUN/2.id")"
+  assert_eq "should delete the registration that nobody uses" "no no" "$(exists "$BOX/state/gh/102.second-org") $(exists "$RUN/2.id")"
+  assert_eq "should do so before it had labels, so GitHub gives it no job" "0" "$(count_api 'PUT second-org')"
 
   # when the service looks
   job 1; seconds 2; systemd_settles
 
-  # then the registration nobody uses is deleted, and the resting unit left alone
-  assert_contains "should delete the registration that nobody uses" "$(api)" "DELETE second-org 102 -> 204"
+  # then the resting unit is left alone
   assert_eq "should not restart a unit that already rests" "no" "$(exists "$BOX/state/restarted")"
+
+  # given a door that closes between the last look at it and the labels
+  places_box 1 2; up 1; seconds 1
+  printf '#!/usr/bin/env bash\nprintf "closed 1 - 5 5 0 0\\n" > "%s"\n' "$RUN/places/1" > "$BOX/state/after-labels"; chmod 0755 "$BOX/state/after-labels"
+  up 2; rm -f "$BOX/state/after-labels"
+  assert_eq "should start its listener then, with labels" "no yes" "$(rests 2) $(queued 2)"
+
+  # when the service looks
+  job 1; seconds 2
+
+  # then it takes them away
+  assert_eq "should take the labels away that came after the door closed" "yes no" "$(registered 2) $(queued 2)"
 }
 it_sees_a_door_that_closes_while_a_runner_registers
 
@@ -470,7 +538,7 @@ EOF
 
   # then it looks again, and is emptied before it registers there
   assert_contains "should have waited for its turn" "$(cat "$BOX/state/slept" 2>/dev/null)" "1"
-  assert_contains "should register at the new organisation" "$(api | tail -1)" "POST second-org generate-jitconfig -> 201"
+  assert_contains "should register at the new organisation" "$(api | tail -2)" "POST second-org generate-jitconfig -> 201"
   assert_eq "should be emptied for it first" "1 second-org" "$(cat "$BOX/state/resets.log" 2>/dev/null)"
 }
 it_registers_where_it_belongs_after_the_turn
@@ -559,13 +627,43 @@ it_waits_longer_in_the_hook_when_an_organisation_cannot_be_asked() {
   assert_eq "should not hold up the other organisations" "no" "$(queued 3)"
   assert_eq "should leave the runner in the queue that cannot be reached" "yes" "$(queued 2)"
   if (( tries >= 8 && tries <= 20 )); then pass "should ask less and less often"; else fail "should ask less and less often" "asked ${tries} times"; fi
-  assert_eq "should say so, and not each time" "2" "$(grep -c 'runner 2: its registration could not be deleted' "$BOX/state/service.log")"
+  assert_eq "should say so, and not each time" "2" "$(grep -c 'runner 2: its labels could not be changed' "$BOX/state/service.log")"
 
   # when it is given a job all the same, and comes back
   job 2; seconds 1
   assert_contains "should make its job wait in the hook" "$(hook 2 3)" "WAITS"
 }
 it_waits_longer_in_the_hook_when_an_organisation_cannot_be_asked
+
+it_gives_the_labels_back_when_github_refuses_or_does_not_answer() {
+  # given a runner whose labels are gone, and a GitHub that refuses, or does not
+  # answer, just when its place opens
+  local how got=""
+  for how in gh_refuses gh_down; do
+    places_box 1 2; all_up; seconds 1; job 1; settle
+    "$how" second-org; job_ends 1; seconds 30
+    got+="$(queued 2) "
+
+    # when GitHub answers again
+    gh_up second-org; seconds 61
+    got+="$(queued 2) $(exists "$BOX/state/restarted")|"
+  done
+
+  # then it has them within a minute, without a restart
+  assert_eq "should try until it has them" "no yes no|no yes no|" "$got"
+
+  # given a GitHub that did take the labels away, and whose answer was lost
+  places_box 1 2; all_up; seconds 1
+  gh_down second-org; job 1; seconds 1; sed -i '/^labels=/d' "$BOX/state/gh/102.second-org"
+  gh_up second-org
+
+  # when the place opens before the service asks again
+  job_ends 1; seconds 6
+
+  # then nobody takes that for labels that are still there
+  assert_eq "should give back what may be gone" "yes" "$(queued 2)"
+}
+it_gives_the_labels_back_when_github_refuses_or_does_not_answer
 
 it_never_tries_another_organisations_token() {
   # given a second organisation whose token is gone
@@ -593,32 +691,34 @@ it_restarts_a_runner_whose_registration_is_gone_unless_it_worked() {
 
   # then the first rests, and the second is left to finish its cleanup
   assert_eq "should restart the runner that waited for nothing" "2" "$(cat "$BOX/state/restarted")"
-  assert_eq "should ask only once for each" "2" "$(count_api '404')"
+  # Once each by the service, and twice by gha-jitreap for the one that restarts.
+  assert_eq "should ask only once for each" "4" "$(count_api '404')"
 }
 it_restarts_a_runner_whose_registration_is_gone_unless_it_worked
 
 it_restarts_nothing_that_has_moved_on() {
-  # given a runner that gets a job in the moment in which its registration goes
-  local got; places_box 1 2; all_up; seconds 1
+  # given a runner that gets a job in the moment in which its registration is
+  # found to be gone
+  local got id; places_box 1 2; all_up; seconds 1
+  id=$(cat "$RUN/2.id"); rm -f "$BOX/state/gh/${id}.second-org"
   in_cgroup "$(unit 2)" "/opt/actions-runner/2/bin/Runner.Worker"
 
   # when the service comes to its unit
-  drop_registration 2 "$(cat "$RUN/2.id")" >/dev/null 2>&1; got="$?"
+  set_labels 2 "$id" self-hosted off >/dev/null 2>&1; got="$?"
 
   # then that job goes on
-  assert_eq "should leave a unit with a worker alone" "0 1 no" "${got} $(count_api 'DELETE second-org.*204') $(exists "$BOX/state/restarts")"
+  assert_eq "should leave a unit with a worker alone" "0 1 no" "${got} $(count_api 'DELETE second-org.*404') $(exists "$BOX/state/restarts")"
 
   # given a runner whose unit starts again in that moment, with a new registration
   places_box 1 2; all_up; seconds 1
-  printf '#!/usr/bin/env bash\necho 999 > "%s"\n' "$RUN/2.id" > "$BOX/state/after-delete"
-  chmod 0755 "$BOX/state/after-delete"
+  id=$(cat "$RUN/2.id"); rm -f "$BOX/state/gh/${id}.second-org"; echo 999 > "$RUN/2.id"
 
   # when the service comes to its unit
-  drop_registration 2 "$(cat "$RUN/2.id")" >/dev/null 2>&1; got="$?"
+  set_labels 2 "$id" self-hosted off >/dev/null 2>&1; got="$?"
 
-  # then the new cycle is left alone, and its registration not taken for deleted
+  # then the new cycle is left alone, and its labels not taken for gone
   assert_eq "should not restart another cycle" "0 no" "${got} $(exists "$BOX/state/restarts")"
-  assert_not_contains "should not note the new one as deleted" "$(cat "$RUN/2.gone")" "999"
+  assert_not_contains "should note nothing of the new one" "$(cat "$RUN/2.off")" "999"
 }
 it_restarts_nothing_that_has_moved_on
 
@@ -633,7 +733,7 @@ it_decides_nothing_that_it_cannot_write_down() {
 
   # then nobody is sent out of a queue by a door that a registering runner
   # still reads as open
-  assert_eq "should delete nothing" "0" "$(count_api DELETE)"
+  assert_eq "should take no labels away" "0" "$(count_api DELETE)"
   assert_eq "should tell nobody anything" "free free" "$(cat "$RUN/1.place" "$RUN/2.place" | paste -sd' ')"
 
   # when there is room again
@@ -641,7 +741,7 @@ it_decides_nothing_that_it_cannot_write_down() {
   settle
 
   # then it does all of it
-  assert_eq "should close the door as soon as it can" "1 yes" "$(holder 1) $(rests 2)"
+  assert_eq "should close the door as soon as it can" "1 no" "$(holder 1) $(queued 2)"
 }
 it_decides_nothing_that_it_cannot_write_down
 
@@ -649,7 +749,7 @@ it_asks_github_for_a_short_time_only() {
   # given a place that is taken
   places_box 1 2; all_up; seconds 1
 
-  # when the service deletes a registration
+  # when the service takes the labels of the other runner away
   job 1; seconds 1
 
   # then a GitHub that hangs holds that runner up for seconds, not minutes
@@ -658,8 +758,10 @@ it_asks_github_for_a_short_time_only() {
 it_asks_github_for_a_short_time_only
 
 it_never_leaves_a_runner_waiting_for_nothing() {
-  # given a systemd that cannot say, twice, whether the second runner has a job
-  places_box 1 2; all_up; seconds 1
+  # given a registration that is gone, and a systemd that cannot say, twice,
+  # whether its runner has a job
+  gone() { places_box 1 2; all_up; seconds 1; rm -f "$BOX/state/restarted" "$BOX/state/gh/$(cat "$RUN/2.id").second-org"; }
+  gone
   eval "$(declare -f runner_busy | sed '1s/runner_busy/real_busy/')"
   runner_busy() {
     echo asked >> "$BOX/state/busy.log"
@@ -668,18 +770,16 @@ it_never_leaves_a_runner_waiting_for_nothing() {
   }
   local UNKNOWN=2 limit="$RESTART_LIMIT"
 
-  # when its registration has been deleted at GitHub
+  # when the service finds out
   job 1; settle
 
-  # then it is restarted as soon as systemd answers
-  assert_eq "should delete it at GitHub once" "1" "$(count_api 'DELETE second-org')"
+  # then the runner is restarted as soon as systemd answers
   assert_eq "should restart it then" "2 yes" "$(cat "$BOX/state/restarted") $(rests 2)"
 
   # given a systemd that says nothing for longer than that
-  places_box 1 2; all_up; seconds 1; rm -f "$BOX/state/restarted"
-  UNKNOWN=1000 RESTART_LIMIT=2
+  gone; UNKNOWN=1000 RESTART_LIMIT=2
   job 1; seconds 1
-  assert_eq "should note that the listener is still there" "gone" "$(cut -d' ' -f3 "$RUN/2.gone")"
+  assert_eq "should not take it for done" "asked" "$(cut -d' ' -f2 "$RUN/2.off")"
   assert_eq "should not restart what may have a job" "no" "$(exists "$BOX/state/restarted")"
 
   # when it answers again
@@ -692,78 +792,95 @@ it_never_leaves_a_runner_waiting_for_nothing() {
 }
 it_never_leaves_a_runner_waiting_for_nothing
 
-# noted <step> [<invocation>] - what the service had written of runner 2 when it stopped
-noted() { printf '%s %s %s\n' "$(cat "$RUN/2.id")" "${2:-$(cat "$BOX/state/props/$(unit 2).InvocationID")}" "$1" > "$RUN/2.gone"; }
-
-it_finishes_a_deletion_that_a_restart_of_the_service_cut_off() {
-  # given a service that stopped before its request, before it noted the answer,
-  # or before it restarted the listener, and a place that is taken, or free again
+it_finishes_what_a_restart_of_the_service_cut_off() {
+  # given a service that was killed before its request, before it noted the
+  # answer, or after it, on the way out and on the way back, and a place that is
+  # taken, or free again, when it is back
   local at door got="" want=""
-  for at in asked asked-and-deleted gone; do
+  for at in out-before out-after gone back-before back-after; do
     for door in closed open; do
-      places_box 1 2; all_up; seconds 1; rm -f "$BOX/state/restarted"
-      noted "${at%%-*}"
-      if [[ "$at" != asked ]]; then rm -f "$BOX/state/gh/$(cat "$RUN/2.id").second-org"; fi
+      places_box 1 2; all_up; seconds 1
+      case "$at" in
+        out-*) echo "102 asked" > "$RUN/2.off" ;;
+        gone|back-*) echo "102 done" > "$RUN/2.off" ;;
+      esac
+      case "$at" in out-after|gone|back-before) sed -i '/^labels=/d' "$BOX/state/gh/102.second-org" ;; esac
+      if [[ "$at" == back-* ]]; then echo "102 asked" > "$RUN/2.off"; fi
       if [[ "$door" == closed ]]; then job 1; fi
 
       # when it is back
       service_starts; settle
 
-      # then the listener is restarted once, and rests or has a registration
-      got+="$(paste -sd, "$BOX/state/restarted" 2>/dev/null) $(rests 2) $(queued 2) $(count_api DELETE)|"
-      if [[ "$door" == closed ]]; then want+="2 yes no "; else want+="2 no yes "; fi
-      if [[ "$at" == gone ]]; then want+="0|"; else want+="1|"; fi
+      # then the runner has labels when its place is free, and none otherwise
+      got+="$(queued 2) $(registered 2) $(exists "$RUN/2.off") $(exists "$BOX/state/restarted")|"
+      if [[ "$door" == closed ]]; then want+="no yes yes no|"; else want+="yes yes no no|"; fi
     done
   done
   assert_eq "should finish it with the place taken and with it free" "$want" "$got"
 
-  # given a note of a listener that has gone since, and one that is done
-  got=""
-  for at in "gone 0123" "done"; do
-    places_box 1 2; all_up; seconds 1; rm -f "$BOX/state/restarted"
-    # shellcheck disable=SC2086  # two words
-    noted $at
-
-    # when the service is back
-    service_starts; settle; settle
-    got+="$(paste -sd, "$BOX/state/restarted" 2>/dev/null) $(cut -d' ' -f3 "$RUN/2.gone")|"
-  done
-
-  # then the one that runs now is left alone
-  assert_eq "should not restart another cycle" " done| done|" "$got"
-}
-it_finishes_a_deletion_that_a_restart_of_the_service_cut_off
-
-it_notes_a_deletion_before_it_asks_for_it() {
-  # given a GitHub that shows what the service has noted when it is asked
-  places_box 1 2; all_up; seconds 1
-  local want; want="$(cat "$RUN/2.id") $(cat "$BOX/state/props/$(unit 2).InvocationID") asked"
-  printf '#!/usr/bin/env bash\ncat "%s" > "%s"\n' "$RUN/2.gone" "$BOX/state/noted" > "$BOX/state/after-delete"; chmod 0755 "$BOX/state/after-delete"
+  # given a note about a registration that the runner no longer has
+  places_box 1 2; all_up; seconds 1; echo "99 done" > "$RUN/2.off"
 
   # when the place is taken
-  job 1; seconds 1
+  service_starts; job 1; settle
 
-  # then a service that is killed in that moment knows what it had begun
-  assert_eq "should name the registration, the invocation and the step" "$want" "$(cat "$BOX/state/noted")"
+  # then it is not taken for the one that it has now
+  assert_eq "should take the labels of the new one away" "no" "$(queued 2)"
 }
-it_notes_a_deletion_before_it_asks_for_it
+it_finishes_what_a_restart_of_the_service_cut_off
 
-it_deletes_what_was_only_about_to_be_deleted() {
-  # given a runner that stops while the service is about to delete its
-  # registration, and one whose registration it has deleted
-  local step got=""
-  for step in asked gone "done"; do
-    places_box 1 2; all_up; seconds 1; noted "$step"
+it_notes_that_labels_go_before_it_asks_for_it() {
+  # given a GitHub that shows what the service has noted when it is asked
+  places_box 1 2; all_up; seconds 1
+  printf '#!/usr/bin/env bash\ncat "%s" >> "%s"\n' "$RUN/2.off" "$BOX/state/noted" > "$BOX/state/after-labels"; chmod 0755 "$BOX/state/after-labels"
 
-    # when its unit cleans up
-    over 2
-    got+="$(count_api 'DELETE second-org\|DELETE  ') $(grep -c -- '-X DELETE' "$BOX/state/curl.log") $(exists "$RUN/2.gone")|"
-  done
+  # when the place is taken, and free again
+  job 1; seconds 1; job_ends 1; seconds 1
 
-  # then nobody relies on a deletion that may not have happened
-  assert_eq "should ask GitHub unless it is known to be gone" "1 1 no|0 0 no|0 0 no|" "$got"
+  # then a service that is killed in either moment knows what it had begun
+  assert_eq "should name the registration and the step" "102 asked,102 asked" "$(paste -sd, "$BOX/state/noted")"
+  assert_eq "should forget it once the labels are back" "no" "$(exists "$RUN/2.off")"
 }
-it_deletes_what_was_only_about_to_be_deleted
+it_notes_that_labels_go_before_it_asks_for_it
+
+it_leaves_nothing_behind_when_a_runner_without_labels_stops() {
+  # given a runner whose labels are gone
+  places_box 1 2; all_up; seconds 1; job 1; settle
+
+  # when its unit is stopped
+  over 2
+
+  # then its registration goes, the answer is in the journal, and no note of it stays
+  assert_eq "should delete the registration" "no" "$(exists "$BOX/state/gh/102.second-org")"
+  assert_contains "should write GitHub's answer to the journal" "$(cat "$BOX/state/journal.2")" "runner 2: registration deleted, GitHub's answer: 204"
+  assert_eq "should leave no note" "no no no" "$(exists "$RUN/2.id") $(exists "$RUN/2.labels") $(exists "$RUN/2.off")"
+
+  # given an idle runner in its queue, and one whose job is over
+  places_box 1 2; all_up; seconds 1; job 1; job_ends 1; : > "$BOX/state/api.log"
+
+  # when both stop, as for a converge
+  over 2; over 1
+
+  # then the idle one loses its labels first: GitHub would go on giving it jobs
+  assert_eq "should take the labels of an idle runner away before its registration" \
+    "DELETE second-org 102/labels -> 200,DELETE second-org 102 -> 204,DELETE your-org 101 -> 404" "$(api | paste -sd,)"
+}
+it_leaves_nothing_behind_when_a_runner_without_labels_stops
+
+it_leaves_a_runner_that_registered_before_labels_came_later() {
+  # given a listener that an older gha-jitconfig registered: GitHub never lets go
+  # of its labels
+  places_box 1 2; all_up; seconds 1; rm -f "$RUN/2.labels"; : > "$BOX/state/api.log"
+
+  # when its place is taken, and then free
+  job 1; settle; seconds 5; job_ends 1; seconds 5
+
+  # then nobody asks for what cannot be, and verify finds nothing wrong with it:
+  # the converge restarts it when it is idle
+  assert_eq "should ask GitHub nothing" "" "$(api)"
+  assert_eq "should not call it a runner without labels" "" "$( . "${GITHUB_FILES}/vendor.sh"; sed -i '/^labels=/d' "$BOX/state/gh/102.second-org"; gh_load second-org; gh_list_runners; gh_unlabelled second-org )"
+}
+it_leaves_a_runner_that_registered_before_labels_came_later
 
 it_says_when_it_runs_something_older_than_what_is_installed() {
   # given a service that started, and files that were installed before
@@ -821,7 +938,7 @@ it_goes_on_where_it_was_after_a_restart_of_the_service
 it_lets_everybody_work_when_the_service_stays_down() {
   # given a job at work, one that waits and a runner that rests, and a service
   # that has died
-  places_box 1 3; all_up; seconds 1; job 1; settle
+  places_box 1 3; all_up; seconds 1; job 1; settle; again 3
   worker 2; seconds 1
   assert_contains "should make the job wait while the service answers" "$(hook 2 3)" "WAITS"
 
@@ -834,12 +951,24 @@ it_lets_everybody_work_when_the_service_stays_down() {
   assert_not_contains "should not hold a job for a service that is down" "$said" "WAITS"
   assert_contains "should say that nothing answers" "$said" "does not answer. This job starts without waiting."
   assert_eq "should bring a resting runner back" "yes" "$(queued 3)"
+
+  # given a runner whose labels the service took away before it died
+  places_box 1 3; all_up; seconds 1; job 1; settle
+  assert_eq "should have two runners without labels" "no no" "$(queued 2) $(queued 3)"
+
+  # when the job is over and its runner starts again
+  advance 31; job_ends 1; again 1
+
+  # then that start gives them back, each at its own organisation
+  assert_eq "should have everybody in the queues" "yes yes yes" "$(queues)"
+  assert_eq "should not leave a note that they are gone" "no no" "$(exists "$RUN/2.off") $(exists "$RUN/3.off")"
+  assert_eq "should send no token to the wrong place" "no" "$(exists "$BOX/state/wrong-token.log")"
 }
 it_lets_everybody_work_when_the_service_stays_down
 
 it_does_not_mind_a_clock_that_jumps() {
   # given a place that is taken, and a clock set back by a day
-  places_box 1 2; all_up; seconds 1; job 1; settle
+  places_box 1 2; all_up; seconds 1; job 1; settle; again 2
   cat > "$BOX/bin/date" <<'EOF'
 #!/usr/bin/env bash
 [[ "$*" == "+%s" ]] && { echo 1700000000; exit 0; }
@@ -968,7 +1097,7 @@ it_leaves_no_container_of_a_job_behind() {
     mkdir -p "$BOX/run/user/7000$n"
     perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 1) or die' "$BOX/run/user/7000$n/docker.sock"
   done
-  job 1; settle
+  job 1; settle; again 2
 
   # when the runner that rested stops, and then the one that worked
   : > "$BOX/state/docker.log"; over 2
@@ -1030,15 +1159,19 @@ it_comes_back_without_an_old_backoff_when_its_place_is_free_again() {
   # given a runner that registered again after an outage, and had no job since
   places_box 1 2; all_up; seconds 1
   echo 6 > "$RUN/2.fails"
-  : > "$BOX/state/slept"
 
   # when the other organisation's job takes its place, and ends
   job 1; settle
-  job_ends 1; seconds 1; systemd_settles
+  job_ends 1; seconds 1; systemd_settles; again 1
 
-  # then it is back in its queue at once, and nothing takes it for a failing one
-  assert_eq "should register again without the old wait" "yes no" "$(queued 2) $(awk '$1 > 60 { long = 1 } END { print long ? "yes" : "no" }' "$BOX/state/slept")"
-  assert_eq "should have no count left" "no" "$(exists "$RUN/2.fails")"
+  # then it is back in its queue at once: it never left its listener
+  assert_eq "should be back without the old wait" "yes no" "$(queued 2) $(exists "$BOX/state/restarted")"
+
+  # when it stops because its registration is gone, which is no fault of its own
+  rm -f "$BOX/state/gh/$(cat "$RUN/2.id").second-org"; seconds 6; job 1; settle
+
+  # then nothing takes it for a failing one
+  assert_eq "should rest, with no count left" "yes no" "$(rests 2) $(exists "$RUN/2.fails")"
 }
 it_comes_back_without_an_old_backoff_when_its_place_is_free_again
 
@@ -1071,22 +1204,22 @@ EOT
 it_serves_a_backoff_once_when_its_place_is_taken_meanwhile
 
 it_takes_a_restart_of_ours_in_exec_start_pre_for_no_failure() {
-  # given a runner whose unit is still in ExecStartPre when the place is taken
-  places_box 1 2; all_up; seconds 1
+  # given a runner that rests, whose unit is in ExecStartPre when the place opens
+  places_box 1 2; up 1; seconds 1; job 1; settle; up 2
   unit_state "$(unit 2)" activating start-pre
 
-  # when the other gets a job
-  job 1; settle
+  # when it opens
+  job_ends 1; seconds 1; systemd_settles
 
-  # then it is restarted once, rests, and nothing was counted
+  # then it is restarted once, registers, and nothing was counted
   assert_eq "should restart it once" "2" "$(cat "$BOX/state/restarted")"
-  assert_eq "should rest without a failure" "yes no" "$(rests 2) $(exists "$RUN/2.fails")"
+  assert_eq "should register without a failure" "yes no" "$(queued 2) $(exists "$RUN/2.fails")"
 }
 it_takes_a_restart_of_ours_in_exec_start_pre_for_no_failure
 
 it_never_starts_what_a_person_stopped_or_a_drain_holds() {
   # given a resting runner that a person stops, and one that is being drained
-  places_box 1 3; all_up; seconds 1; job 1; settle
+  places_box 1 3; all_up; seconds 1; job 1; settle; again 2; again 3
   over 2; unit_state "$(unit 2)" inactive dead
   mkdir -p "$BOX/systemd/$(unit 3).d"; : > "$BOX/systemd/$(unit 3).d/40-drain.conf"
   : > "$BOX/state/restarted"
@@ -1205,7 +1338,7 @@ it_rests_without_the_disk_guard_doing_anything
 
 it_sits_out_until_the_place_is_free_or_the_service_is_gone() {
   # given a runner that rests
-  places_box 1 2; all_up; seconds 1; job 1; settle
+  places_box 1 2; all_up; seconds 1; job 1; settle; again 2
   sit() { # <what each look finds, one word a look>
     ( LOOK=("$@"); I=0
       . "${GITHUB_FILES}/gha-run-ephemeral.sh"
@@ -1270,7 +1403,7 @@ echo "the tools"
 
 it_verifies_a_resting_runner_only_while_its_place_is_taken() {
   # given a host at work: one runner with a job, one that rests
-  places_box 1 2; all_up; seconds 1; job 1; settle
+  places_box 1 2; all_up; seconds 1; job 1; settle; again 2
   probe() { ( . "${GITHUB_FILES}/vendor.sh"; sleep() { :; }; load_host_env; eval "$1" ) 2>&1; echo "rc=$?"; }
   local good bad down
 
@@ -1291,7 +1424,7 @@ it_verifies_a_resting_runner_only_while_its_place_is_taken
 
 it_counts_no_resting_runner_as_missing_at_github() {
   # given a host at work, whose second organisation rests in one place of two
-  places_box 2 2; all_up; seconds 1; job 1; settle
+  places_box 2 2; all_up; seconds 1; job 1; settle; again 3
 
   # when that organisation's registration is checked
   local out
@@ -1303,18 +1436,46 @@ it_counts_no_resting_runner_as_missing_at_github() {
 }
 it_counts_no_resting_runner_as_missing_at_github
 
+it_sees_a_runner_without_labels_whose_place_is_free() {
+  # given a host at work: one runner with a job, one without labels
+  places_box 1 2; all_up; seconds 1; job 1; settle
+  look_for() { # <what happens while it waits>
+    ( . "${GITHUB_FILES}/vendor.sh"; load_host_env; sleep() { eval "$MEANWHILE"; }; MEANWHILE="$1"
+      id() { echo 0; }; stat() { echo "600 root"; }; log() { echo "janitor: $*"; }; hostname() { echo build-01; }
+      gh_verify_one second-org; echo "rc=$?"; gh_janitor_one second-org ) 2>&1
+  }
+  local fine opens left; fine=$(look_for :)
+
+  # when its place has just opened, and gets its labels back in time; and when
+  # nobody gives them back
+  job_ends 1; over 1
+  left=$(look_for :)
+  opens=$(look_for 'seconds 1')
+
+  # then only the last is a fault, and both verify and the janitor see it
+  assert_contains "should call a runner without labels healthy while its place is taken" "$fine" "rc=0"
+  assert_not_contains "should say nothing about it in the journal" "$fine" "janitor:"
+  assert_contains "should fail verify for one whose place is free" "$left" "gha-runner@2: has no labels at GitHub although its place is free"
+  assert_contains "should fail" "$left" "rc=1"
+  assert_contains "should say so in the journal" "$left" "janitor: RUNNER 2 HAS NO LABELS AT GITHUB"
+  assert_contains "should give a place that has just opened its time" "$opens" "rc=0"
+}
+it_sees_a_runner_without_labels_whose_place_is_free
+
 it_shows_who_has_a_place_and_since_when() {
-  # given a job at work for a minute, and one that waits
-  places_box 1 3; all_up; seconds 1; job 1; settle; worker 2; seconds 60
+  # given a job at work for a minute, one that waits, a runner that rests, and
+  # one without labels
+  places_box 1 4; all_up; seconds 1; job 1; settle; again 3; worker 2; seconds 60
 
   # when each runner is looked at
-  local out; out=$(gh_diagnose_place 1; gh_diagnose_place 2; gh_diagnose_place 3)
+  local out; out=$(gh_diagnose_place 1; gh_diagnose_place 2; gh_diagnose_place 3; gh_diagnose_place 4)
 
   # then it says who has the place, since when, and who waits for it
   assert_contains "should name the runner at work" "$(sed -n 1p <<<"$out")" "1, its own for 6"
   assert_contains "should say that a job waits, and for whom" "$(sed -n 2p <<<"$out")" "runner 1's for 6"
   assert_contains "should make a waiting job stand out" "$(sed -n 2p <<<"$out")" "THIS RUNNER HAS A JOB THAT WAITS FOR IT"
   assert_contains "should say that a runner rests" "$(sed -n 3p <<<"$out")" "it rests, registered nowhere"
+  assert_contains "should say that a runner has no labels" "$(sed -n 4p <<<"$out")" "it has no labels at GitHub, so it gets no new job"
 }
 it_shows_who_has_a_place_and_since_when
 
@@ -1331,7 +1492,9 @@ it_changes_nothing_without_places() {
   up 1; up 2
 
   # then both register, and the hook and the service have nothing to do
-  assert_eq "should register every runner" "yes no yes no" "$(queued 1) $(rests 1) $(queued 2) $(rests 2)"
+  assert_eq "should register every runner" "yes no yes no" "$(registered 1) $(rests 1) $(registered 2) $(rests 2)"
+  assert_eq "should give it all its labels at once, as before" 'fixed=["self-hosted"]' "$(grep -hv '^name=' "$BOX/state/gh/102.second-org")"
+  assert_eq "should ask GitHub for nothing else" "2 POST" "$(api | cut -d' ' -f1 | uniq -c | xargs)"
   assert_eq "should let a job start at once" "" "$(hook 2 3)"
   assert_contains "should refuse to run the service" "$( ( setup ) 2>&1 )" "this host has no places"
 }

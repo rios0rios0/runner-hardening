@@ -56,7 +56,8 @@ github_double() {
   install -d -m 0755 "$D" "$D/reg" "$D/job"
   cat > "$D/curl" <<'EOF'
 #!/usr/bin/env bash
-# reg/<id>.<org> is a registration, job/<id> the job it was given
+# reg/<id>.<org> is a registration and holds the labels that it was given
+# afterwards, job/<id> the job it was given
 set -u
 D=/srv/double
 m=GET; out=""; url=""; token=""; code_only=0
@@ -74,7 +75,7 @@ while (( $# )); do
   esac
   shift
 done
-org="${url#*/orgs/}"; org="${org%%/*}"; id="${url##*/}"
+org="${url#*/orgs/}"; org="${org%%/*}"; id="${url##*/runners/}"
 answer() {
   printf '%s %s %s %s\n' "$m" "$org" "$id" "$1" >> "$D/api.log"
   if [[ -n "$out" ]]; then printf '%s' "$2" > "$out"; else printf '%s' "$2"; fi
@@ -92,8 +93,12 @@ case "$m" in
     id=$(( $(cat "$D/last-id" 2>/dev/null || echo 100) + 1 )); echo "$id" > "$D/last-id"
     : > "$D/reg/${id}.${org}"
     answer 201 "{\"encoded_jit_config\":\"${id}\",\"runner\":{\"id\":${id}}}" ;;
-  DELETE)
-    [[ -e "$D/reg/${id}.${org}" ]] || answer 404 '{}'
+  PUT|DELETE)
+    [[ -e "$D/reg/${id%/labels}.${org}" ]] || answer 404 '{}'
+    if [[ "$id" == */labels ]]; then
+      if [[ "$m" == PUT ]]; then cat; fi > "$D/reg/${id%/labels}.${org}"
+      answer 200 '{"labels":[]}'
+    fi
     if [[ -e "$D/job/$id" ]] && ! compgen -G "/opt/actions-runner/*/_diag/done.${id}" >/dev/null; then
       answer 422 '{"message":"is still running a job"}'
     fi
@@ -144,12 +149,12 @@ EOF
 
 # ---- what the stories ask --------------------------------------------------
 
-# waiting <org> -> ID, its newest registration that has no job
+# waiting <org> -> ID, its newest registration that has labels and no job
 waiting() {
   local f
   ID=""
   for f in "$D"/reg/*."$1"; do
-    [[ -e "$f" ]] || continue
+    [[ -s "$f" ]] || continue
     f="${f##*/}"; f="${f%%.*}"
     if [[ ! -e "$D/job/$f" ]] && (( f > ${ID:-0} )); then ID="$f"; fi
   done
@@ -171,6 +176,8 @@ journal() { journalctl --no-pager -o cat --since "$SINCE" -u "$(unit "$1")"; }
 says()    { grep -qF -- "$2" <<<"$(journal "$1")"; }
 rests()   { [[ -e "/run/gha-runner/$1.rest" ]] && is "$1" ActiveState active; }
 posts()   { grep -c "^POST $1 " "$D/api.log"; }
+# idle <n> <id> - runner n has no labels, and its listener is up with the same registration
+idle()    { [[ "$(cat "/run/gha-runner/$1.id" 2>/dev/null)" == "$2" && "$(cat "/run/gha-runner/$1.off" 2>/dev/null)" == "$2 done" ]] && is "$1" SubState running && ! rests "$1"; }
 
 # What a job leaves outside of its home: leave <n> as gha<n>, and left <n>
 # lists what is there of it, one line for each.
@@ -223,14 +230,40 @@ check "should register both organisations while the place is free" 90 both_liste
   || fail "should keep the caches of runners that stay with their organisation" "a home was emptied"
 
 echo; echo "a job, and then the turn of the other one"
+within 60 listening second-org; other="$ID"
 if give your-org 10; then
   first="$JOB"
   check "should take the other organisation out of its queue" 15 not waiting second-org
-  check "should leave the other runner's unit up, at rest" 15 rests 2
+  check "should leave the other runner's listener up" 15 idle 2 "$other"
   check "should finish the job" 30 says 1 "JOB $first END"
-  check "should register both again" 60 both_listen
+  check "should have both in their queues again" 60 both_listen
   waiting your-org; mine="$ID"; waiting second-org
-  if (( ID < mine )); then ok "should let the other organisation register first"; else fail "should let the other organisation register first" "second-org is ${ID}, your-org ${mine}"; fi
+  same "should keep the registration of the other one" "$other" "$ID"
+  back=$(grep -n "^PUT second-org $other/labels 200" "$D/api.log" | tail -1 | cut -d: -f1)
+  again=$(grep -n "^PUT your-org $mine/labels 200" "$D/api.log" | tail -1 | cut -d: -f1)
+  if (( ${back:-0} > 0 && back < ${again:-0} )); then ok "should let the other organisation into its queue first"; else fail "should let the other organisation into its queue first" "lines ${back:-none} and ${again:-none} of the requests"; fi
+fi
+
+echo; echo "a job that GitHub gives to a runner whose labels are gone"
+within 60 both_listen
+waiting second-org; other="$ID"
+if give your-org 8; then
+  a="$JOB"
+  within 15 idle 2 "$other"
+  GIVEN=$(( GIVEN + 1 )); echo 3 > "$D/job/.new"; mv "$D/job/.new" "$D/job/$other"
+  check "should make it wait in its hook" 10 says 2 "This host is finishing another job"
+  check "should finish the first job" 30 says 1 "JOB $a END"
+  check "should run it then" 40 says 2 "JOB $other END"
+  if grep -q "^DELETE second-org $other 204" "$D/api.log"; then fail "should delete no registration that has a job" "$(grep " $other" "$D/api.log")"; else ok "should delete no registration that has a job"; fi
+fi
+
+echo; echo "a runner that starts while its place is taken"
+within 60 both_listen
+if give your-org 12; then
+  systemctl restart "$(unit 2)"
+  check "should rest, registered nowhere" 15 rests 2
+  check "should finish the job" 30 says 1 "JOB $JOB END"
+  check "should register once the place is free" 60 both_listen
 fi
 
 echo; echo "a job for each at the same moment"
@@ -248,20 +281,33 @@ fi
 
 echo; echo "the service is restarted in the middle of a job"
 within 60 both_listen
+waiting second-org; other="$ID"
 if give your-org 12; then
   c="$JOB"
-  within 15 rests 2
-  n=$(posts second-org)
+  within 15 idle 2 "$other"
   systemctl restart gha-places.service
   sleep 5
-  if rests 2 && [[ "$(posts second-org)" == "$n" ]]; then ok "should keep the place taken"; else fail "should keep the place taken" "runner 2 registered beside a job"; fi
+  if idle 2 "$other"; then ok "should keep the place taken"; else fail "should keep the place taken" "runner 2 is back in its queue beside a job"; fi
   check "should not touch the job" 30 says 1 "JOB $c END"
+  check "should give the labels back that the one before it took away" 15 listening second-org
 fi
 
-echo; echo "a person stops a runner that rests"
+echo; echo "the service is killed at the moment in which the labels go"
 within 60 both_listen
+waiting second-org; other="$ID"
+if give your-org 10; then
+  within 10 test -e /run/gha-runner/2.off
+  systemctl kill -s KILL gha-places.service
+  check "should finish what it had begun" 20 idle 2 "$other"
+  check "should not touch the job" 30 says 1 "JOB $JOB END"
+  check "should have both in their queues again" 60 both_listen
+fi
+
+echo; echo "a person stops a runner whose labels are gone"
+within 60 both_listen
+waiting second-org; other="$ID"
 if give your-org 6; then
-  within 15 rests 2
+  within 15 idle 2 "$other"
   systemctl stop "$(unit 2)"
   within 30 says 1 "JOB $JOB END"
   within 60 listening your-org

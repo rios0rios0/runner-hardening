@@ -205,13 +205,13 @@ gh_runners_path() {
 gh_address() {
   local names='[A-Za-z0-9._-]+'
   : > "$1" || return 1
-  [[ "$2" =~ ^/(orgs/${names}|repos/${names}/${names})/actions/runners(/[a-z0-9-]+)?(\?[a-z0-9_=\&]+)?$ ]] || return 1
+  [[ "$2" =~ ^/(orgs/${names}|repos/${names}/${names})/actions/runners(/[a-z0-9-]+(/labels)?)?(\?[a-z0-9_=\&]+)?$ ]] || return 1
   printf 'url = "%s%s"\n' "$GH_API" "$2" > "$1"
 }
 
-# gh_api METHOD PATH -> GH_CODE, GH_BODY, GH_PAT_EXPIRY
+# gh_api METHOD PATH [BODY] -> GH_CODE, GH_BODY, GH_PAT_EXPIRY
 gh_api() {
-  local m="$1" p="$2" tmp hdr auth address
+  local m="$1" p="$2" body="${3:-}" tmp hdr auth address
   GH_CODE="000"; GH_BODY=""; GH_PAT_EXPIRY=""
   tmp=$(mktemp); hdr=$(mktemp); auth=$(mktemp); address=$(mktemp)
   if ! gh_address "$address" "$p"; then
@@ -235,7 +235,8 @@ gh_api() {
     -H @"$auth"
     -H "Accept: application/vnd.github+json"
     -H "X-GitHub-Api-Version: 2022-11-28")
-  GH_CODE=$(curl "${args[@]}" 2>/dev/null || echo 000)
+  if [[ -n "$body" ]]; then args+=(-d @-); fi
+  GH_CODE=$(curl "${args[@]}" 2>/dev/null <<<"$body" || echo 000)
   GH_BODY=$(cat "$tmp" 2>/dev/null || true)
   # GitHub returns the PAT's expiry on every authenticated response.
   GH_PAT_EXPIRY=$(grep -i '^github-authentication-token-expiration:' "$hdr" 2>/dev/null \
@@ -243,6 +244,24 @@ gh_api() {
   rm -f "$tmp" "$hdr" "$auth" "$address"
   return 0
 }
+
+# The one label a runner registers with on a host with places. No job may ask for
+# it: a label that is given with the registration can never be taken away again,
+# not even self-hosted, and one that is given afterwards can.
+# shellcheck disable=SC2034  # read by gha-jitconfig
+GH_FIXED_LABEL="not-for-jobs"
+
+# gh_labels <id> <labels> - gives the registration <id> these labels, comma-separated,
+# beside its fixed one, or with "" takes all but that one away -> GH_CODE. A runner
+# without them gets no new job from GitHub, and keeps the one it has.
+gh_labels() {
+  local path; path="$(gh_runners_path)/${1}/labels"
+  if [[ -n "$2" ]]; then gh_api PUT "$path" "$(jq -Rc '{labels: split(",")}' <<<"$2")"
+  else gh_api DELETE "$path"; fi
+}
+
+# gh_answer -> GH_CODE for the journal, "none" when GitHub did not answer
+gh_answer() { if [[ "$GH_CODE" == [1-9]* ]]; then printf '%s\n' "$GH_CODE"; else echo none; fi; }
 
 # Collect EVERY runner at the configured scope into GH_RUNNERS (a JSON array).
 # GitHub defaults to per_page=30, so an unpaginated fetch silently truncates -
@@ -372,6 +391,11 @@ gh_verify_one() {
   else
     ok "GitHub sees ${cnt} runner(s) from ${host} at ${GHA_WHERE}, all ${online} online"
   fi
+  for n in $(gh_left_unlabelled "$name"); do
+    err "${RUNNER_UNIT}@${n}: has no labels at GitHub although its place is free, so it gets no jobs."
+    err "  See: journalctl -u ${RUNNER_SBIN_PREFIX}-places. To register it again: systemctl restart ${RUNNER_UNIT}@${n}"
+    fail=1
+  done
   return "$fail"
 }
 
@@ -395,6 +419,39 @@ gh_verify_moved() {
 }
 
 # ---- places ----------------------------------------------------------------
+
+# gh_unlabelled <name> -> "<n> <id>" for each runner of the registration <name>
+# that has no labels at GitHub, by the list in GH_RUNNERS, although nobody else
+# has a job in its place: it would wait for ever, and look healthy
+gh_unlabelled() {
+  local n id has
+  places_on || return 0
+  for n in $(gh_runners_of "$1"); do
+    id=""; has=""
+    { read -r id < "$(run_dir)/${n}.id"; read -r has _ < "$(run_dir)/${n}.labels"; } 2>/dev/null || true
+    # Without that file it is still registering, or did before labels came later.
+    [[ "$id" =~ ^[0-9]+$ && "$has" == "$id" ]] || continue
+    jq -e --argjson i "$id" 'any(.[]; .id == $i and ((.labels // []) | all(.type != "custom")))' \
+      <<<"$GH_RUNNERS" >/dev/null 2>&1 || continue
+    if runner_busy "$n" || place_worker "$(place_of "$n")" "$n" >/dev/null; then continue; fi
+    printf '%s %s\n' "$n" "$id"
+  done
+}
+
+# gh_left_unlabelled <name> -> the numbers of those that still are PLACE_GRACE
+# seconds later: a place that has just opened is no fault. Asks GitHub again only
+# when there was one.
+gh_left_unlabelled() {
+  local first now line
+  first=$(gh_unlabelled "$1")
+  [[ -n "$first" ]] || return 0
+  sleep "$PLACE_GRACE"
+  gh_list_runners || return 0
+  now=$(gh_unlabelled "$1")
+  while IFS= read -r line; do
+    if [[ $'\n'"$first"$'\n' == *$'\n'"$line"$'\n'* && -n "$line" ]]; then printf '%s\n' "${line%% *}"; fi
+  done <<<"$now"
+}
 
 # place_worker <p> [<not this runner>] -> a runner of place <p> that is running
 # a job, asked of systemd and the cgroups rather than of the places service
@@ -462,7 +519,8 @@ gh_diagnose_place() {
     state="runner ${PL_HOLDER}'s for $(( UPTIME - PL_SINCE ))s"
     if runner_busy "$n"; then state+=" - THIS RUNNER HAS A JOB THAT WAITS FOR IT"; fi
   fi
-  if runner_rests "$n"; then state+=" - it rests, registered nowhere"; fi
+  if runner_rests "$n"; then state+=" - it rests, registered nowhere"
+  elif [[ -e "$(run_dir)/${n}.off" ]]; then state+=" - it has no labels at GitHub, so it gets no new job"; fi
   places_alive || state+="   (${RUNNER_SBIN_PREFIX}-places DOES NOT ANSWER, so nothing here holds)"
   printf '    place   : %s, %s\n' "$p" "$state"
 }
@@ -592,7 +650,7 @@ vendor_reap() {
 # gh_janitor_one <name> - the janitor's pass over one registration ("" for
 # the main one)
 gh_janitor_one() {
-  local name="$1" path exp_s days orphans count=0 rid
+  local name="$1" path exp_s days orphans count=0 rid n
   if [[ -n "$name" ]]; then
     gh_load "$name" || { log "no configuration for the registration ${name}"; return 0; }
     # Never the main PAT instead: it belongs to another organisation.
@@ -636,6 +694,9 @@ gh_janitor_one() {
       [[ "$GH_CODE" == 2* ]] && count=$(( count + 1 ))
     done
     (( count > 0 )) && log "reaped ${count} orphan JIT registration(s) at ${GHA_WHERE}"
+    for n in $(gh_left_unlabelled "$name"); do
+      log "RUNNER ${n} HAS NO LABELS AT GITHUB ALTHOUGH ITS PLACE IS FREE: it gets no jobs. See: journalctl -u ${RUNNER_SBIN_PREFIX}-places. Fix: systemctl restart ${RUNNER_UNIT}@${n}"
+    done
   fi
   return 0
 }

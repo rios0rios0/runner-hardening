@@ -468,9 +468,10 @@ wait_out_backoff() {
 # A place is the right to run one job. With runner_places: P, every
 # registration has one runner in each of the P places, all of them waiting for
 # work, and as soon as one gets a job the others of its place leave the queue
-# until that job ends. One root service, <sbin>-places, decides: it looks for
-# the workers in the units' cgroups each second and is the only writer of the
-# state below. Everything else only reads it, through these functions.
+# until that job ends: they lose their labels at GitHub, and keep their
+# listeners. One root service, <sbin>-places, decides: it looks for the workers
+# in the units' cgroups each second and is the only writer of the state below.
+# Everything else only reads it, through these functions.
 #
 #   places/<p>     root-only. One line, "<door> <holder> <invocation> <start>
 #                  <since> <last> <until>": the door is closed while a job's
@@ -484,15 +485,17 @@ wait_out_backoff() {
 #                  other runners of a place are other organisations'.
 #   <n>.rest       runner n's unit is up and registers nowhere, because its
 #                  place is taken
-#   <n>.gone       "<registration id> <invocation> <asked|gone|done>": the service
-#                  is about to delete that registration, or has, and the listener
-#                  that ran in that invocation is still to be restarted, or is not
+#   <n>.labels     "<registration id> <labels>": gha-jitconfig has registered
+#                  runner n and given it these labels
+#   <n>.off        "<registration id> <asked|done>": the service has taken them
+#                  away, or has asked GitHub to and does not know the answer
 #
 # Every time is uptime, not the clock: a clock that jumps must neither free a
 # place nor make a live service look dead.
 #
 # A service that does not answer for PLACES_STALE seconds has no say any more:
-# resting runners register again and waiting jobs start. Two jobs beside each
+# resting runners register again, waiting jobs start, and a runner that starts
+# gives the others of its place their labels back. Two jobs beside each
 # other under the memory cap are better than a job that waits for ever.
 # ===========================================================================
 PLACES_STALE=30

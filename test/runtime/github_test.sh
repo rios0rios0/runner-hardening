@@ -113,8 +113,10 @@ it_ships_a_jit_helper_that_registers_with_the_tested_labels() {
   assert_eq "should define the tested label function in gha-jitconfig" "self-hosted,heavy" "$labels"
   assert_contains "should work out this runner's labels with runner_labels" \
     "$jc" 'labels=$(runner_labels "$place" "$GHA_LABELS"'
-  assert_contains "should register with the labels it worked out" \
-    "$jc" "labels:split(\",\"), work_folder:\"_work\"}' <<<\"\$labels\")"
+  assert_contains "should register with the labels it worked out, on a host without places" \
+    "$jc" $'fixed="$labels"\n  if places_on; then fixed="$GH_FIXED_LABEL"; fi'
+  assert_contains "should send them with the registration" \
+    "$jc" "labels:split(\",\"), work_folder:\"_work\"}' <<<\"\$fixed\")"
 }
 it_ships_a_jit_helper_that_registers_with_the_tested_labels
 
@@ -444,13 +446,14 @@ it_sends_no_request_without_an_address() {
   new_box; github_config
   local f="$BOX/state/address" p good="" bad="" said
   for p in /orgs/your-org/actions/runners '/orgs/Your.Org_1/actions/runners?per_page=100&page=2' \
-           /repos/your-org/your.repo/actions/runners/generate-jitconfig /orgs/your-org/actions/runners/12; do
+           /repos/your-org/your.repo/actions/runners/generate-jitconfig /orgs/your-org/actions/runners/12 \
+           /orgs/your-org/actions/runners/12/labels; do
     good+="$(vendor_probe "gh_address '$f' '$p' && cat '$f'")"$'\n'
   done
 
   # when an address is made of each
   for p in '' /orgs//actions/runners /repos/your-org//actions/runners '/orgs/a"b/actions/runners' \
-           $'/orgs/a\nb/actions/runners' /orgs/your-org /orgs/a/b/actions/runners; do
+           $'/orgs/a\nb/actions/runners' /orgs/your-org /orgs/a/b/actions/runners /orgs/your-org/actions/runners/12/labels/x; do
     vendor_probe "gh_address '$f' '$p'" && bad+="accepted [$p] "
     [[ ! -s "$f" ]] || bad+="left something for [$p] "
   done
@@ -460,7 +463,8 @@ it_sends_no_request_without_an_address() {
   # request: nothing is asked of GitHub
   assert_eq "should write whole addresses" "$(printf 'url = "https://api.github.com%s"\n' \
     /orgs/your-org/actions/runners '/orgs/Your.Org_1/actions/runners?per_page=100&page=2' \
-    /repos/your-org/your.repo/actions/runners/generate-jitconfig /orgs/your-org/actions/runners/12)" "${good%$'\n'}"
+    /repos/your-org/your.repo/actions/runners/generate-jitconfig /orgs/your-org/actions/runners/12 \
+    /orgs/your-org/actions/runners/12/labels)" "${good%$'\n'}"
   assert_eq "should write nothing else" "" "$bad"
   assert_contains "should say that there is none" "$said" "no address for a request to GitHub"
   assert_contains "should count as no answer" "$said" "code 000"

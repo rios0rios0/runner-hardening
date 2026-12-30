@@ -8,17 +8,22 @@
 # Once a second it looks for a job's worker in the cgroup of every runner. That
 # is the truth; what it writes down under /run is only what the others read.
 # So it can be restarted at any moment: it finds the same workers again, and
-# the one thing it had begun, in <n>.gone.
+# whose labels it took away, in <n>.off.
 #
 #   a worker appears    the door of its place closes. Then, and only then, the
-#                       registrations of the others are deleted, each with its
-#                       own organisation's PAT, and their units restarted, so
-#                       they rest. One that had already been given a job is
-#                       refused by GitHub (422): that job waits in its hook.
-#   the worker is gone  the door opens and the others may register again, while
-#                       the unit still cleans up after the job.
+#                       others lose their labels at GitHub, each with its own
+#                       organisation's PAT, so they get no new job. Their
+#                       listeners stay: one that is given a job all the same
+#                       takes it, and that job waits in its hook.
+#   the worker is gone  the door opens and the others get their labels back,
+#                       while the unit still cleans up after the job.
 #   its cycle is over   the place goes to the job that has waited longest, if
 #                       one was handed over meanwhile.
+#
+# It never deletes a registration. GitHub goes on giving jobs to a runner for
+# about a minute after its deletion: nobody takes them, each waits 75 seconds for
+# the next runner, and after three such waits GitHub cancels it. A runner whose
+# labels are gone gets none from the moment of GitHub's answer.
 #
 # It never starts a unit and never stops one. try-restart is all it asks of
 # systemd: a unit that a person or a drain stopped stays down.
@@ -37,12 +42,10 @@ umask 022
 # A cycle that is not over this long after its worker went is one that hangs,
 # or that a job holds up. Restarting its unit ends it for certain.
 CLEANUP_LIMIT=300
-# Seconds before a registration that could not be deleted is tried again: at
-# first, and at most. A job that was just handed over shows its worker within
-# seconds, so a refusal (422) needs no hurry.
+# Seconds before labels that could not be changed are tried again: at first, and
+# at most.
 RETRY_FIRST=5
 RETRY_MOST=60
-RETRY_BUSY=15
 # Seconds a runner whose registration is gone may take to be restarted, while
 # systemd does not say whether it has a job, or refuses.
 RESTART_LIMIT=60
@@ -51,11 +54,10 @@ SAY_AGAIN=300
 
 # run_dir, asked once: a $(...) is a process, and this would be several a second.
 RUN_DIR=""
-NOTE_ID=""; NOTE_INV=""; NOTE_STEP=""
 
 declare -A UIDS=() W_PID=() W_START=() W_INV=() TOLD=() WRITTEN=()
 declare -A DOOR=() HOLDER=() INV=() START=() SINCE=() LAST=() TURN_END=() GONE=()
-declare -A DROP_PID=() DROP_AT=() DROP_WAIT=() DROP_SAID=() ENV_PID=()
+declare -A ASK_PID=() ASK_AT=() ASK_WAIT=() ASK_SAID=() ENV_PID=()
 
 # proc_start <pid> -> PROC_START, when the process started, in ticks since the
 # boot; 1 when there is no such process any more
@@ -170,7 +172,7 @@ restore_place() {
 # restart_deaf <n> <id> <invocation> - runner n's registration <id> is gone, so
 # the listener of that invocation waits for work that cannot come: restarts its
 # unit. Again each second while systemd cannot say whether a job is there. 1 when
-# it is still as it was at the end; the note in <n>.gone then has it tried again.
+# it is still as it was at the end; it is then tried again.
 restart_deaf() {
   local n="$1" id="$2" inv="$3" now i rc
   for (( i = 0; i < RESTART_LIMIT; i++ )); do
@@ -189,79 +191,74 @@ restart_deaf() {
   return 1
 }
 
-# read_note <n> -> NOTE_ID, NOTE_INV and NOTE_STEP, from <n>.gone. No process.
-read_note() {
-  NOTE_ID=""; NOTE_INV=""; NOTE_STEP=""
-  { read -r NOTE_ID NOTE_INV NOTE_STEP < "${RUN_DIR}/${1}.gone"; } 2>/dev/null || true
+# set_labels <n> <id> <labels> <on|off> - in the background: gives the
+# registration <id> of runner n its labels back, or takes them away. <n>.off
+# stands from before the first request until they are back: "<id> asked" while
+# the answer is not known, "<id> done" once they are away. So a service that is
+# restarted in between, by a converge or by a crash, asks again; either request
+# may be sent twice. 0 done, 1 to be tried again.
+set_labels() {
+  local n="$1" id="$2" labels="$3" want="$4" reg="" inv did note="${RUN_DIR}/${1}.off"
+  # Before the request: that of the listener whose registration may be gone.
+  inv=$(invocation_of "$n")
+  if [[ -s "${RUN_DIR}/${n}.reg" ]]; then reg="$(< "${RUN_DIR}/${n}.reg")"; fi
+  # Read for each request, never kept: a rotation replaces the PAT under us.
+  if ! gh_load "$reg" || [[ -z "$GHA_PAT" ]]; then return 1; fi
+  if [[ "$want" == "off" ]]; then labels=""; did="taken away"; else did="given back"; fi
+  write_state "$note" "$id asked" || return 1
+  # shellcheck disable=SC2034  # gh_api's, in vendor.sh
+  GH_TIMEOUT=20
+  gh_labels "$id" "$labels"
+  echo "runner ${n}: labels ${did}, GitHub's answer: $(gh_answer)"
+  case "$GH_CODE" in
+    200) ;;
+    # The registration is gone. After a job that is how it should be, and the unit
+    # is cleaning up; otherwise its listener waits for work that cannot come.
+    404) if ! cycle_ran_a_job "$(runner_dir "$n")" "${RUN_DIR}/${n}.jit"; then restart_deaf "$n" "$id" "$inv" || return 1; fi ;;
+    *) return 1 ;;
+  esac
+  if [[ "$want" == "off" ]]; then write_state "$note" "$id done"; else rm -f "$note"; fi
 }
 
-# drop_registration <n> <id> - in the background: takes runner n out of its
-# organisation's queue, and restarts its unit, which then rests. Each step is
-# noted before the next, so that a service which is restarted in between, by a
-# converge or by a crash, goes on where this one was: nobody else would ever look
-# at a listener whose registration is gone.
-# 0 done, 22 GitHub says it has a job, 1 anything else.
-drop_registration() {
-  local n="$1" id="$2" reg="" inv gone="${RUN_DIR}/${1}.gone"
-  read_note "$n"
-  if [[ "$NOTE_ID" == "$id" ]]; then inv="${NOTE_INV:--}"; else inv=$(invocation_of "$n"); NOTE_STEP="asked"; fi
-  if [[ "$NOTE_STEP" == "asked" ]]; then
-    if [[ -s "${RUN_DIR}/${n}.reg" ]]; then reg="$(< "${RUN_DIR}/${n}.reg")"; fi
-    # Read for each request, never kept: a rotation replaces the PAT under us.
-    if ! gh_load "$reg" || [[ -z "$GHA_PAT" ]]; then return 1; fi
-    write_state "$gone" "$id $inv asked" || return 1
-    # shellcheck disable=SC2034  # gh_api's, in vendor.sh
-    GH_TIMEOUT=20
-    gh_api DELETE "$(gh_runners_path)/${id}"
-    case "$GH_CODE" in
-      # GitHub deletes a runner only while it has no job, so nothing is lost now.
-      204) ;;
-      # Gone already. After a job that is how it should be, and the unit is
-      # cleaning up; otherwise its listener waits for work that cannot come.
-      404) if cycle_ran_a_job "$(runner_dir "$n")" "${RUN_DIR}/${n}.jit"; then write_state "$gone" "$id $inv done"; return 0; fi ;;
-      # GitHub said no, so it is still there, and its listener hears of a job.
-      [1-9]*) rm -f "$gone"; if [[ "$GH_CODE" == 422 ]]; then return 22; fi; return 1 ;;
-      # No answer: it may be gone. Asked again, also once the door is open.
-      *) return 1 ;;
-    esac
-    write_state "$gone" "$id $inv gone"
+# see_to_labels <n> <door> - runner n is not the one that works, and has no job:
+# sees to it that it has labels while the door is open, and none while it is
+# closed. Called each second, and starts no process when that is so already.
+see_to_labels() {
+  local n="$1" door="$2" id="" has="" labels="" of="" step="" want rc=0
+  if [[ -n "${ASK_PID[$n]:-}" ]]; then
+    if kill -0 "${ASK_PID[$n]}" 2>/dev/null; then return 0; fi
+    wait "${ASK_PID[$n]}" 2>/dev/null || rc=$?
+    unset "ASK_PID[$n]"
+    if (( rc == 0 )); then
+      ASK_WAIT[$n]="$RETRY_FIRST"; ASK_AT[$n]=0
+    else
+      ASK_AT[$n]=$(( UPTIME + ${ASK_WAIT[$n]:-$RETRY_FIRST} ))
+      ASK_WAIT[$n]=$(( ${ASK_WAIT[$n]:-$RETRY_FIRST} * 2 ))
+      if (( ASK_WAIT[$n] > RETRY_MOST )); then ASK_WAIT[$n]="$RETRY_MOST"; fi
+      if [[ -z "${ASK_SAID[$n]:-}" ]] || (( UPTIME - ASK_SAID[$n] >= SAY_AGAIN )); then
+        echo "runner ${n}: its labels could not be changed (see: ${RUNNER_SBIN_PREFIX}-admin verify). It is tried again; a job it is given while its place is taken waits"
+        ASK_SAID[$n]="$UPTIME"
+      fi
+    fi
   fi
-  restart_deaf "$n" "$id" "$inv" || return 1
-  write_state "$gone" "$id $inv done"
-}
-
-# close_out <n> <door> - runner n is not the one that works, and has no job: sees
-# to it that its registration goes. Called each second. While the door is open it
-# only finishes what it had begun.
-close_out() {
-  local n="$1" door="$2" id="" rc=0
-  if [[ -n "${DROP_PID[$n]:-}" ]]; then
-    if kill -0 "${DROP_PID[$n]}" 2>/dev/null; then return 0; fi
-    wait "${DROP_PID[$n]}" 2>/dev/null || rc=$?
-    unset "DROP_PID[$n]"
-    case "$rc" in
-      0)  DROP_WAIT[$n]="$RETRY_FIRST"; DROP_AT[$n]=0 ;;
-      22) DROP_AT[$n]=$(( UPTIME + RETRY_BUSY )) ;;
-      *)  DROP_AT[$n]=$(( UPTIME + ${DROP_WAIT[$n]:-$RETRY_FIRST} ))
-          DROP_WAIT[$n]=$(( ${DROP_WAIT[$n]:-$RETRY_FIRST} * 2 ))
-          if (( DROP_WAIT[$n] > RETRY_MOST )); then DROP_WAIT[$n]="$RETRY_MOST"; fi
-          if [[ -z "${DROP_SAID[$n]:-}" ]] || (( UPTIME - DROP_SAID[$n] >= SAY_AGAIN )); then
-            echo "runner ${n}: its registration could not be deleted (see: ${RUNNER_SBIN_PREFIX}-admin verify). A job it is given now waits for its place"
-            DROP_SAID[$n]="$UPTIME"
-          fi ;;
-    esac
-  fi
-  (( UPTIME >= ${DROP_AT[$n]:-0} )) || return 0
+  (( UPTIME >= ${ASK_AT[$n]:-0} )) || return 0
   { read -r id < "${RUN_DIR}/${n}.id"; } 2>/dev/null || true
-  [[ "$id" =~ ^[0-9]+$ ]] || return 0
-  read_note "$n"
-  if [[ "$NOTE_ID" == "$id" ]]; then
-    [[ "$NOTE_STEP" != "done" ]] || return 0
+  # gha-jitconfig writes <n>.labels last. A runner without that file rests, still
+  # registers, or registered with an older gha-jitconfig: nobody can take the
+  # labels of that one away, and a job it is given waits in its hook.
+  { read -r has labels < "${RUN_DIR}/${n}.labels"; } 2>/dev/null || true
+  [[ "$id" =~ ^[0-9]+$ && "$has" == "$id" && -n "$labels" ]] || return 0
+  { read -r of step < "${RUN_DIR}/${n}.off"; } 2>/dev/null || true
+  [[ "$of" == "$id" ]] || step=""
+  if [[ "$door" == "closed" ]]; then
+    [[ "$step" != "done" ]] || return 0
+    want="off"
   else
-    [[ "$door" == "closed" ]] || return 0
+    [[ -n "$step" ]] || return 0
+    want="on"
   fi
-  drop_registration "$n" "$id" &
-  DROP_PID[$n]=$!
+  set_labels "$n" "$id" "$labels" "$want" &
+  ASK_PID[$n]=$!
 }
 
 # wake <p> - the door has opened: every runner of the place that rests starts
@@ -269,7 +266,6 @@ close_out() {
 wake() {
   local n
   for (( n = $1; n <= RUNNER_COUNT; n += RUNNER_PLACES )); do
-    DROP_AT[$n]=0
     runner_rests "$n" || continue
     drained "$n" && continue
     timeout 10 systemctl try-restart --no-block "$(unit_of "$n")" || true
@@ -324,11 +320,11 @@ look_at() {
   if [[ -n "$first" ]] || { (( h != 0 )) && [[ -z "${GONE[$p]}" ]]; }; then DOOR[$p]="closed"; else DOOR[$p]="open"; fi
 
   # The order everything rests on: the closed door is written before any
-  # registration is read, and gha-jitconfig does the opposite.
+  # <n>.labels is read, and gha-jitconfig does the opposite.
   state="${DOOR[$p]} ${HOLDER[$p]} ${INV[$p]} ${START[$p]} ${SINCE[$p]} ${LAST[$p]} ${TURN_END[$p]}"
   if [[ "${WRITTEN[$p]:-}" != "$state" ]]; then
     # Not written is not decided: the next look tries again, and until then
-    # nobody is told anything and nothing is deleted.
+    # nobody is told anything and nobody loses a label.
     write_state "${RUN_DIR}/places/${p}" "$state" || return 0
     WRITTEN[$p]="$state"
   fi
@@ -341,7 +337,8 @@ look_at() {
       tell "$n" "free"
     fi
     if (( n != h )) && [[ -z "${W_PID[$n]:-}" ]]; then
-      close_out "$n" "${DOOR[$p]}"
+      if [[ "$was" != "${DOOR[$p]}" ]]; then ASK_AT[$n]=0; fi
+      see_to_labels "$n" "${DOOR[$p]}"
       keep_env_a_file "$n"
     fi
   done
