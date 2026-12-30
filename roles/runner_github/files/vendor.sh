@@ -24,6 +24,7 @@ GH_API="https://api.github.com"
 GH_WRAPPER="/usr/local/libexec/runner-hardening/gha-run-ephemeral"
 GH_RESET="/usr/local/sbin/gha-reset"
 GH_PLACES="/usr/local/sbin/gha-places"
+GH_JITREAP="/usr/local/sbin/gha-jitreap"
 
 # gh_api sets these, and is deliberately NOT used inside a command
 # substitution: that would run it in a subshell and the globals would be lost.
@@ -726,6 +727,14 @@ vendor_janitor() {
   mapfile -t names < <(gh_registrations)
   for name in "${names[@]}"; do gh_janitor_one "$name"; done
   return 0
+}
+
+# vendor_no_more_jobs <n> - before an idle runner is stopped: takes its labels away,
+# which its ExecStop then does not ask for again. 1 when it has none to lose: a host
+# without places, or a runner that rests.
+vendor_no_more_jobs() {
+  [[ -e "$(run_dir)/${1}.labels" ]] || return 1
+  "$GH_JITREAP" labels "$1"
 }
 
 # A GitHub runner registers itself at every start with a single-use JIT config

@@ -336,6 +336,17 @@ same "should ask for that once, and then for the deletion" "DELETE second-org $o
   "$(grep "^DELETE second-org ${other}[/ ]" "$D/api.log" | paste -sd,)"
 systemctl start "$(unit 2)"
 
+echo; echo "a converge restarts the idle runners, and GitHub gives one a job in that moment"
+within 60 both_listen
+waiting second-org; other="$ID"
+GIVEN=$(( GIVEN + 1 )); echo 5 > "$D/job/.late"
+( within 60 grep -q "^DELETE second-org $other/labels 200" "$D/api.log" && mv "$D/job/.late" "$D/job/$other" ) &
+out=$(gha-admin restart-idle 2>/dev/null)
+wait $!
+same "should restart only the one without a job" "restarted 1" "$out"
+check "should let that job end" 40 says 2 "JOB $other END"
+check "should have both in their queues again" 60 both_listen
+
 echo; echo "a place that opens on a full disk"
 within 60 both_listen
 cp -a /etc/runner-hardening/host.env "$D/host.env"

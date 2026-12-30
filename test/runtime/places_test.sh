@@ -252,6 +252,30 @@ jitreap() {
     main "$@"
   ) >> "$BOX/state/journal.${*: -1}" 2>&1
 }
+# admin <arguments> - gha-admin, as a converge or a person calls it. stops.log says of
+# each runner that it stops whether that still got jobs and whether it had one, and
+# at_sleep, which a test may define anew, is what happens while gha-admin waits.
+# While there is a no-answer, systemd does not say where a runner's processes are.
+admin() {
+  (
+    . "${HOST_FILES}/runner-admin.sh"
+    require_root() { :; }
+    # shellcheck disable=SC2034  # read by vendor.sh
+    load_vendor() { . "$BOX/lib/vendor.sh"; GH_JITREAP=jitreap; }
+    sleep() { echo "$1" >> "$BOX/state/admin-slept"; at_sleep; }
+    systemctl() {
+      local n="${*: -1}"; n="${n#*@}"; n="${n%.service}"
+      if [[ -e "$BOX/state/no-answer" && "$*" == "show -p ControlGroup "* ]]; then return 1; fi
+      case "$1" in
+        stop|try-restart) printf '%s %s: queue %s, job %s\n' "$1" "$n" "$(queued "$n")" "$(runner_busy "$n" && echo yes || echo no)" >> "$BOX/state/stops.log" ;;
+      esac
+      command systemctl "$@"
+    }
+    main "$@"
+  ) 2>> "$BOX/state/admin.log"
+}
+at_sleep() { :; }
+
 # exec_stop <n> - what systemd runs before it tells a unit's processes to stop,
 # and after a main process that ended by itself
 exec_stop() { jitreap labels "$1"; }
@@ -928,6 +952,87 @@ it_leaves_its_queue_before_its_listener_stops() {
   assert_eq "should ask nothing after a job, in a job or at rest" "yes " "$(rests 2) $(api)"
 }
 it_leaves_its_queue_before_its_listener_stops
+
+it_never_stops_a_runner_that_was_given_a_job_a_moment_ago() {
+  # given four idle runners, and a job that GitHub gives the third one just before
+  # its labels go: its worker starts a second after them
+  local procs waited out
+  spawn_named "/opt/actions-runner/3/bin/Runner.Worker"
+  late_job() {
+    echo "$SPAWNED" > "$procs"
+    touch -d '+1 minute' "$BOX/opt/actions-runner/3/_diag/Worker_late.log"
+  }
+  places_box 2 2; all_up; seconds 1; : > "$BOX/state/api.log"
+  procs="$(unit_cgroup "$(unit 3)")/cgroup.procs"
+  at_sleep() { [[ "$(queued 3)" == "yes" ]] || late_job; }
+
+  # when a converge restarts the idle runners
+  out=$(admin restart-idle)
+
+  # then each one left its queue before that, by one request, and the job goes on
+  assert_eq "should restart those without a job" $'restarted 1\nrestarted 2\nrestarted 4' "$out"
+  assert_eq "should take the labels away before it stops a runner" \
+    $'try-restart 1: queue no, job no\ntry-restart 2: queue no, job no\ntry-restart 4: queue no, job no' "$(cat "$BOX/state/stops.log")"
+  assert_eq "should ask GitHub for nothing else" \
+    "DELETE your-org 101/labels -> 200,DELETE your-org 102/labels -> 200,DELETE second-org 103/labels -> 200,DELETE second-org 104/labels -> 200" "$(api | paste -sd,)"
+  assert_contains "should say why it left one alone" "$(cat "$BOX/state/admin.log")" "runner 3: running a job"
+
+  # given the same, and a job that ends while a drain waits for it
+  places_box 2 2; all_up; seconds 1; waited=0
+  at_sleep() {
+    [[ "$(queued 3)" == "no" ]] || return 0
+    waited=$(( waited + 1 ))
+    if (( waited == 1 )); then late_job; elif (( waited == 4 )); then : > "$procs"; fi
+  }
+
+  # when the host is drained
+  admin drain > "$BOX/state/drain.out"
+
+  # then the drain waited for it
+  assert_contains "should wait for a job that came in the last moment" "$(cat "$BOX/state/drain.out" "$BOX/state/admin.log")" "runner 3 is mid-job, waiting"
+  assert_eq "should stop no runner that has a job, and none that gets one" \
+    $'stop 1: queue no, job no\nstop 2: queue no, job no\nstop 3: queue no, job no\nstop 4: queue no, job no' "$(cat "$BOX/state/stops.log")"
+
+  # given one that works and one that rests, which has no labels to lose
+  at_sleep() { :; }
+  places_box 1 2; all_up; seconds 1; job 1; settle; again 2; : > "$BOX/state/api.log"
+
+  # when the idle ones are restarted
+  out=$(admin restart-idle)
+
+  # then GitHub is asked nothing, and nobody waits
+  assert_eq "should restart a runner without labels at once" "restarted 2 no " "$out $(exists "$BOX/state/admin-slept") $(api)"
+}
+it_never_stops_a_runner_that_was_given_a_job_a_moment_ago
+
+it_does_not_forget_a_runner_whose_labels_it_took_away() {
+  # given an idle runner, and a systemd that says nothing for 20 seconds, from the
+  # moment in which its labels are gone
+  local out
+  slept() { wc -l < "$BOX/state/admin-slept" | tr -d ' '; }
+  places_box 1 1; all_up; seconds 1
+  at_sleep() { if (( $(slept) <= 20 )); then : > "$BOX/state/no-answer"; else rm -f "$BOX/state/no-answer"; fi; }
+
+  # when a converge restarts the idle runners
+  out=$(admin restart-idle)
+
+  # then it waits for the answer
+  assert_eq "should ask again until systemd answers" "restarted 1 after 21" "$out after $(slept)"
+
+  # given a systemd that says nothing any more
+  places_box 1 1; all_up; seconds 1
+  at_sleep() { : > "$BOX/state/no-answer"; }
+
+  # when a converge restarts the idle runners
+  out=$(admin restart-idle)
+
+  # then it stops asking, and says what the runner needs
+  assert_eq "should leave it alone after a minute" " after 60" "$out after $(slept)"
+  assert_contains "should say that it gets no more jobs, and what to do" "$(cat "$BOX/state/admin.log")" \
+    "it gets no more jobs until this: systemctl restart gha-runner@1.service"
+  at_sleep() { :; }
+}
+it_does_not_forget_a_runner_whose_labels_it_took_away
 
 it_never_gives_a_registration_the_labels_of_another() {
   # given a runner that registers, beside what is left of its last registration,

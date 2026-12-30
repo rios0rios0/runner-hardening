@@ -118,7 +118,7 @@ those read. The table names each script by its installed path; `<sbin>` is
 | Installed as                                             | Source                                         | Role |
 |----------------------------------------------------------|------------------------------------------------|------|
 | `/usr/local/lib/runner-hardening/lib.sh`                 | `roles/runner_host/files/lib.sh`               | sourced by every runtime script: the shared functions, among them `load_host_env`, `runner_trusted`, `read_untrusted`, `runner_user`, `runner_dir`, `unit_of`, `runner_busy`, `existing_instances`, `as_runner`, `restart_backoff_delay`, `cycle_ran_a_job`, `runner_state_between_jobs`, `runner_keeps_failing`, `log`/`ok`/`warn`/`err` |
-| `/usr/local/lib/runner-hardening/vendor.sh`              | `roles/runner_github/files/vendor.sh`, `roles/runner_azure_devops/files/vendor.sh` | optional hooks, called only when `declare -F` finds them: `vendor_verify`, `vendor_diagnose`, `vendor_reap`, `vendor_janitor` (GitHub: orphan reap, PAT expiry, each at every registration), `vendor_registered`. GitHub's also holds the registration lookup (`gh_load`, `gh_registration_of`, `gh_runners_of`), which `gha-jitconfig` and `gha-jitreap` source through `load_vendor` |
+| `/usr/local/lib/runner-hardening/vendor.sh`              | `roles/runner_github/files/vendor.sh`, `roles/runner_azure_devops/files/vendor.sh` | optional hooks, called only when `declare -F` finds them: `vendor_verify`, `vendor_diagnose`, `vendor_reap`, `vendor_janitor` (GitHub: orphan reap, PAT expiry, each at every registration), `vendor_registered`, `vendor_no_more_jobs` (GitHub, with places: takes the labels of a runner away before it is stopped). GitHub's also holds the registration lookup (`gh_load`, `gh_registration_of`, `gh_runners_of`), which `gha-jitconfig` and `gha-jitreap` source through `load_vendor` |
 | `/usr/local/sbin/<sbin>-diskguard`                       | `roles/runner_host/files/runner-diskguard.sh`  | root-only; before each job, frees that runner's caches under disk pressure, or resets it in full when `trust=untrusted` |
 | `/usr/local/sbin/<sbin>-janitor` + timer                 | `roles/runner_host/files/runner-janitor.sh`    | daily Docker trim, measured on the homes' filesystem, and health check, then `vendor_janitor` |
 | `/usr/local/sbin/<sbin>-reboot-if-idle` + timer          | `roles/runner_host/files/runner-reboot-if-idle.sh` | reboots only 02:00–05:00, and only when no runner is busy (`runner_busy`: no worker in any runner unit's cgroup), at two looks 2 s apart. No PAT, so the same on both flavours |
@@ -315,7 +315,10 @@ run-helper sets to 0 even on a terminated error.
   `lib.sh` looks for `runner_worker_pattern` among the processes of the unit's
   `ControlGroup`, never among every process of the runner's uid, which a job
   can start outside the unit. The drain, the reboot guard and `restart-idle`
-  all go through it; keep any new busy check there.
+  all go through it; keep any new busy check there. The drain and `restart-idle`
+  do so through `last_look` in `runner-admin.sh`: an idle runner loses its labels
+  before the last look, never between it and the stop, because that request takes
+  longer than a look and the listener still takes jobs meanwhile.
 - **Root never reads a job-writable file through a link.** Anything root reads
   under a runner's home or tree goes through `read_untrusted` in `lib.sh`
   (`dd iflag=nofollow`, as the runner's user inside its own tree), because a
