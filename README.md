@@ -454,7 +454,7 @@ Leave `runner_count` out: it follows from the places.
 - **A runner that is stopped** while it is idle, by a converge, a drain or a
   reboot, loses its labels before its listener is told to stop, so GitHub gives it
   no job that nobody would take. A converge and a drain then look for a job once
-  more, for 3 seconds, so one that was already on its way is not killed.
+  more, for 6 seconds, so one that was already on its way is not killed.
 - **API calls:** one more for each job, the labels of the runner that starts
   again, and two for each other organisation, its labels taken away and given
   back. A user's tokens share

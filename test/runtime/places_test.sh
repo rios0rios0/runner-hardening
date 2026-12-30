@@ -255,6 +255,7 @@ jitreap() {
 # admin <arguments> - gha-admin, as a converge or a person calls it. stops.log says of
 # each runner that it stops whether that still got jobs and whether it had one, and
 # at_sleep, which a test may define anew, is what happens while gha-admin waits.
+# While there is a no-answer, systemd does not say where a runner's processes are.
 admin() {
   (
     . "${HOST_FILES}/runner-admin.sh"
@@ -264,6 +265,7 @@ admin() {
     sleep() { echo "$1" >> "$BOX/state/admin-slept"; at_sleep; }
     systemctl() {
       local n="${*: -1}"; n="${n#*@}"; n="${n%.service}"
+      if [[ -e "$BOX/state/no-answer" && "$*" == "show -p ControlGroup "* ]]; then return 1; fi
       case "$1" in
         stop|try-restart) printf '%s %s: queue %s, job %s\n' "$1" "$n" "$(queued "$n")" "$(runner_busy "$n" && echo yes || echo no)" >> "$BOX/state/stops.log" ;;
       esac
@@ -1002,6 +1004,35 @@ it_never_stops_a_runner_that_was_given_a_job_a_moment_ago() {
   assert_eq "should restart a runner without labels at once" "restarted 2 no " "$out $(exists "$BOX/state/admin-slept") $(api)"
 }
 it_never_stops_a_runner_that_was_given_a_job_a_moment_ago
+
+it_does_not_forget_a_runner_whose_labels_it_took_away() {
+  # given an idle runner, and a systemd that says nothing for 20 seconds, from the
+  # moment in which its labels are gone
+  local out
+  slept() { wc -l < "$BOX/state/admin-slept" | tr -d ' '; }
+  places_box 1 1; all_up; seconds 1
+  at_sleep() { if (( $(slept) <= 20 )); then : > "$BOX/state/no-answer"; else rm -f "$BOX/state/no-answer"; fi; }
+
+  # when a converge restarts the idle runners
+  out=$(admin restart-idle)
+
+  # then it waits for the answer
+  assert_eq "should ask again until systemd answers" "restarted 1 after 21" "$out after $(slept)"
+
+  # given a systemd that says nothing any more
+  places_box 1 1; all_up; seconds 1
+  at_sleep() { : > "$BOX/state/no-answer"; }
+
+  # when a converge restarts the idle runners
+  out=$(admin restart-idle)
+
+  # then it stops asking, and says what the runner needs
+  assert_eq "should leave it alone after a minute" " after 60" "$out after $(slept)"
+  assert_contains "should say that it gets no more jobs, and what to do" "$(cat "$BOX/state/admin.log")" \
+    "it gets no more jobs until this: systemctl restart gha-runner@1.service"
+  at_sleep() { :; }
+}
+it_does_not_forget_a_runner_whose_labels_it_took_away
 
 it_never_gives_a_registration_the_labels_of_another() {
   # given a runner that registers, beside what is left of its last registration,

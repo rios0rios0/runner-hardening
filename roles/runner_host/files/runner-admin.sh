@@ -805,18 +805,20 @@ EOF
 # last_look <n> - runner_busy's answer, for whoever stops the runner when it is idle.
 # A flavour that can keep new jobs away does so before: that request takes longer than
 # a look, and a job given meanwhile would start, only to be killed by the stop. One
-# that was already on its way shows its worker a moment later, so it is looked for
-# during 3 seconds.
+# that was already on its way shows its worker a moment later: of 451 jobs, the
+# slowest had begun 6 seconds after its runner accepted it. So it is looked for that
+# long, and longer while systemd does not say, because nobody gives the runner back
+# what keeps jobs coming. 3 when it still cannot tell after a minute.
 last_look() {
-  local n="$1" rc=0
+  local n="$1" i rc=0
   runner_busy "$n" || rc=$?
   if (( rc != 1 )) || ! has_hook vendor_no_more_jobs || ! vendor_no_more_jobs "$n" >&2; then return "$rc"; fi
-  for _ in 1 2 3; do
+  for (( i = 1; i <= 60; i++ )); do
     sleep 1
     rc=0; runner_busy "$n" || rc=$?
-    (( rc != 0 )) || break
+    if (( rc == 0 || (rc == 1 && i >= 6) )); then return "$rc"; fi
   done
-  return "$rc"
+  return 3
 }
 
 mode_drain() {
@@ -960,6 +962,7 @@ mode_restart_idle() {
       continue
     elif (( rc > 1 )); then
       warn "runner ${n}: cannot tell whether it is running a job - left alone" >&2
+      if (( rc == 3 )); then warn "  it gets no more jobs until this: systemctl restart $(unit_of "$n")" >&2; fi
       continue
     fi
     if systemctl try-restart "$(unit_of "$n")" 2>/dev/null; then
