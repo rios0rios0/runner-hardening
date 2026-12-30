@@ -42,9 +42,11 @@ read the shared configuration from a local checkout of `rios0rios0/pipelines`,
 so they need `make setup` (or a `SCRIPTS_DIR=` override) first. Never invoke
 `shellcheck`, `ansible-lint`, `semgrep` or `gitleaks` directly — the Makefile
 targets load the shared config every repository standardises on. The converge
-workflow is the only check that touches a real box, and it never starts or
-registers a runner: do not approve a change to registration, the job loop or a
-reboot path as "verified" on CI alone — say it needs a disposable VM.
+workflow is the only check that touches a real box, and it never registers a
+runner or runs a real job (its one step that starts runners,
+`test/converge/places.sh`, talks to stand-ins for GitHub and `run.sh`): do not
+approve a change to registration, the job loop or a reboot path as "verified"
+on CI alone — say it needs a disposable VM.
 
 ## Repo-specific checklist
 
