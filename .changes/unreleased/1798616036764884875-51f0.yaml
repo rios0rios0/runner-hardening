@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed a job that was killed when GitHub gave it to an idle runner in the moment in which a converge restarted that runner or a drain stopped it, on a host with `runner_places`: both now take the labels of the runner away first, look for a job for 3 more seconds, and stop the runner only when there is none'
+time: '2026-12-30T07:33:56.764841017Z'

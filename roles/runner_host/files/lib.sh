@@ -147,8 +147,9 @@ load_host_env() {
 runner_trusted() { [[ "${RUNNER_TRUST:-}" == "internal" ]]; }
 
 # The flavour's optional hooks, from vendor.sh beside this file: vendor_verify,
-# vendor_diagnose, vendor_reap, vendor_janitor, vendor_registered. A hook is
-# called only when has_hook finds it, so a flavour defines only what it has.
+# vendor_diagnose, vendor_reap, vendor_janitor, vendor_registered,
+# vendor_no_more_jobs. A hook is called only when has_hook finds it, so a flavour
+# defines only what it has.
 load_vendor() {
   local dir="${BASH_SOURCE[0]%/*}"
   [[ "$dir" != "${BASH_SOURCE[0]}" ]] || dir="."

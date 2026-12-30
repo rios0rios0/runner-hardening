@@ -802,6 +802,23 @@ EOF
   chmod 0644 "$f"
 }
 
+# last_look <n> - runner_busy's answer, for whoever stops the runner when it is idle.
+# A flavour that can keep new jobs away does so before: that request takes longer than
+# a look, and a job given meanwhile would start, only to be killed by the stop. One
+# that was already on its way shows its worker a moment later, so it is looked for
+# during 3 seconds.
+last_look() {
+  local n="$1" rc=0
+  runner_busy "$n" || rc=$?
+  if (( rc != 1 )) || ! has_hook vendor_no_more_jobs || ! vendor_no_more_jobs "$n" >&2; then return "$rc"; fi
+  for _ in 1 2 3; do
+    sleep 1
+    rc=0; runner_busy "$n" || rc=$?
+    (( rc != 0 )) || break
+  done
+  return "$rc"
+}
+
 mode_drain() {
   local -a inst=("$@")
   local n deadline
@@ -831,7 +848,7 @@ mode_drain() {
   log "  budget ${RUNNER_DRAIN_TIMEOUT}s in total - raise it with runner_drain_timeout"
   deadline=$(( $(date +%s) + RUNNER_DRAIN_TIMEOUT ))
   for n in "${inst[@]}"; do
-    if runner_busy "$n"; then
+    if last_look "$n"; then
       log "runner ${n} is mid-job, waiting"
       while runner_busy "$n"; do
         if (( $(date +%s) >= deadline )); then
@@ -937,7 +954,7 @@ mode_restart_idle() {
     if [[ -n "${1:-}" ]] && ! runner_outdated "$n"; then continue; fi
     # Asked again right before the restart, not once up front: a job handed
     # over in between must not be the one this kills.
-    rc=0; runner_busy "$n" || rc=$?
+    rc=0; last_look "$n" || rc=$?
     if (( rc == 0 )); then
       warn "runner ${n}: running a job - it restarts onto the new definition after it" >&2
       continue
