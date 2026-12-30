@@ -218,7 +218,10 @@ write, for each answer and systemd version); `test/ansible/agent_json.yaml`
 `test/ansible/unpack.yaml` (each vendor role's unpack keeps its 0700 staging
 directory root-only); `test/ansible/registrations.yaml` (what
 `runner_github_more_registrations` works out to, and every answer it refuses);
-and `ansible-playbook --syntax-check` on every playbook.
+`test/ansible/parents.yaml` (a directory above the runners that others than
+root can change stops the converge); `test/ansible/places.yaml` (the count
+`runner_places` implies, what it refuses beside it, and what it renders); and
+`ansible-playbook --syntax-check` on every playbook.
 
 The runtime tests source `test/runtime/harness.sh`, which builds a scratch box
 and drives the real scripts against it as non-root, offline. Only what a test
