@@ -116,7 +116,7 @@ those read. The table names each script by its installed path; `<sbin>` is
 
 | Installed as                                             | Source                                         | Role |
 |----------------------------------------------------------|------------------------------------------------|------|
-| `/usr/local/lib/runner-hardening/lib.sh`                 | `roles/runner_host/files/lib.sh`               | sourced by every runtime script: the shared functions, among them `load_host_env`, `runner_trusted`, `read_untrusted`, `runner_user`, `runner_dir`, `unit_of`, `runner_busy`, `existing_instances`, `as_runner`, `restart_backoff_delay`, `cycle_ran_a_job`, `runner_state_between_jobs`, `log`/`ok`/`warn`/`err` |
+| `/usr/local/lib/runner-hardening/lib.sh`                 | `roles/runner_host/files/lib.sh`               | sourced by every runtime script: the shared functions, among them `load_host_env`, `runner_trusted`, `read_untrusted`, `runner_user`, `runner_dir`, `unit_of`, `runner_busy`, `existing_instances`, `as_runner`, `restart_backoff_delay`, `cycle_ran_a_job`, `runner_state_between_jobs`, `runner_keeps_failing`, `log`/`ok`/`warn`/`err` |
 | `/usr/local/lib/runner-hardening/vendor.sh`              | `roles/runner_github/files/vendor.sh`, `roles/runner_azure_devops/files/vendor.sh` | optional hooks, called only when `declare -F` finds them: `vendor_verify`, `vendor_diagnose`, `vendor_reap`, `vendor_janitor` (GitHub: orphan reap, PAT expiry, each at every registration), `vendor_registered`. GitHub's also holds the registration lookup (`gh_load`, `gh_registration_of`, `gh_runners_of`), which `gha-jitconfig` and `gha-jitreap` source through `load_vendor` |
 | `/usr/local/sbin/<sbin>-diskguard`                       | `roles/runner_host/files/runner-diskguard.sh`  | root-only; before each job, frees that runner's caches under disk pressure, or resets it in full when `trust=untrusted` |
 | `/usr/local/sbin/<sbin>-janitor` + timer                 | `roles/runner_host/files/runner-janitor.sh`    | daily Docker trim, measured on the homes' filesystem, and health check, then `vendor_janitor` |
@@ -203,7 +203,7 @@ run-helper sets to 0 even on a terminated error.
 | `/home/<prefix><n>`                     | the runner's `$HOME`: package caches, SDKs, the rootless Docker data root; kept between jobs |
 | `/opt/hostedtoolcache-<prefix><n>`      | the runner's private hosted tool cache (`AGENT_TOOLSDIRECTORY` when `trust=internal`) |
 | `/run/gha-runner/<n>.jit`, `<n>.id`, `<n>.reg` | the current single-use registration, its id and the further registration it was minted at (empty: the main one); tmpfs, gone on reboot |
-| `/run/gha-runner/<n>.fails`, `/run/azp-agent/<n>.fails` | cycles in a row that ran no job — drives the restart backoff; tmpfs |
+| `/run/gha-runner/<n>.fails`, `/run/azp-agent/<n>.fails` | cycles in a row that ran no job, written at each failure — drives the restart backoff, which counts from the time of the file; tmpfs |
 | `/run/azp-agent/<n>.start`              | written as a cycle starts; the job-less check measures against it |
 | `/run/azp-register.pat`                 | a registration's PAT, root-only, for the length of one task        |
 | `/var/lib/runner-hardening/rootless/<user>.docker.service` | the disk guard's root-owned copy of a runner's rootless user unit, taken on its first run and put back before every untrusted job |

@@ -201,19 +201,57 @@ it_clears_the_count_after_a_cycle_that_ran_a_job() {
 }
 it_clears_the_count_after_a_cycle_that_ran_a_job
 
-it_does_not_count_a_stop_somebody_asked_for() {
-  # given a cycle without a job that ends because of a stop job in flight
-  new_box; cycle_tree
-  echo 2 > "${WORK}/cycle/fails"
-  echo '17 gha-runner@1.service stop running' > "$BOX/state/jobs/gha-runner@1.service"
+it_keeps_the_count_when_a_waiting_runner_is_stopped() {
+  local kind
+  for kind in stop restart; do
+    # given a runner still in its backoff, so without the cycle's marker, that
+    # somebody stops or restarts
+    new_box; cycle_tree
+    rm -f "${WORK}/cycle/minted"
+    echo 2 > "${WORK}/cycle/fails"
+    echo "17 gha-runner@1.service ${kind} running" > "$BOX/state/jobs/gha-runner@1.service"
 
-  # when it ends
-  record_probe
+    # when the cycle ends
+    record_probe
 
-  # then a drain, a reboot or a rotation is no failure: the count stays as it was
-  assert_eq "should leave the count alone when the stop was requested" "2" "$(cat "${WORK}/cycle/fails")"
+    # then that is no failure, and it does not cut the backoff short either
+    assert_eq "should leave the count alone when a ${kind} met a runner that waits" "2" "$(cat "${WORK}/cycle/fails" 2>/dev/null)"
+  done
 }
-it_does_not_count_a_stop_somebody_asked_for
+it_keeps_the_count_when_a_waiting_runner_is_stopped
+
+it_forgets_the_count_when_a_runner_that_was_up_is_stopped() {
+  local kind
+  for kind in stop restart; do
+    # given a repaired runner that had registered, had no job yet, and still has
+    # its old count
+    new_box; cycle_tree
+    echo 6 > "${WORK}/cycle/fails"
+    echo "17 gha-runner@1.service ${kind} running" > "$BOX/state/jobs/gha-runner@1.service"
+
+    # when somebody stops or restarts it
+    record_probe
+
+    # then what kept it from starting is over, and its next start does not wait
+    assert_eq "should forget the count when a ${kind} met a runner that was up" "no" "$(exists "${WORK}/cycle/fails")"
+  done
+}
+it_forgets_the_count_when_a_runner_that_was_up_is_stopped
+
+it_counts_a_start_that_failed_before_the_runner_ran() {
+  # given a cycle whose ExecStartPre failed: no marker, and the unit's own start
+  # job still in flight, as systemd has it while ExecStopPost runs
+  new_box; cycle_tree
+  rm -f "${WORK}/cycle/minted"
+  echo '17 gha-runner@1.service start running' > "$BOX/state/jobs/gha-runner@1.service"
+
+  # when two such cycles end
+  record_probe; record_probe
+
+  # then nobody asked for either stop, and the next start waits
+  assert_eq "should count each start whose ExecStartPre failed" "2" "$(cat "${WORK}/cycle/fails" 2>/dev/null)"
+}
+it_counts_a_start_that_failed_before_the_runner_ran
 
 it_registers_at_once_after_a_cycle_that_ran_a_job() {
   # given a runner with no count of job-less cycles
@@ -229,6 +267,33 @@ it_registers_at_once_after_a_cycle_that_ran_a_job() {
   assert_eq "should return at once" "yes" "$( (( $(date +%s) - start < 3 )) && echo yes || echo no)"
 }
 it_registers_at_once_after_a_cycle_that_ran_a_job
+
+# waited <age of the count, for touch -d> - what a runner with three failed
+# starts, so a backoff of 40 seconds, says before it registers, and how long it
+# sleeps
+waited() {
+  echo 3 > "${WORK}/waited"; touch -d "$1" "${WORK}/waited"
+  lib_probe "sleep() { echo \"slept \$1\"; }; wait_out_backoff '${WORK}/waited'; echo registered"
+}
+
+it_counts_the_backoff_from_the_last_failure() {
+  # given runners whose last failure is a minute, half a minute, and less than no
+  # time ago: the clock was set back
+  new_box
+
+  # when each waits before it registers
+  local served part future
+  served=$(waited '60 seconds ago'); part=$(waited '30 seconds ago'); future=$(waited '+1 hour')
+
+  # then a wait that was served is not served again, and one from the future is
+  # served in full; a second may pass while this runs
+  assert_eq "should not wait again once the backoff was served" "registered" "$served"
+  local left; left=$(sed -n 's/^slept //p' <<<"$part")
+  assert_eq "should wait only for what is left" "yes" "$( (( ${left:-0} >= 7 && ${left:-0} <= 10 )) && echo yes || echo "${left:-none}")"
+  assert_contains "should name the seconds it really waits" "$part" "waiting ${left:-?}s before registering again"
+  assert_contains "should wait in full after the clock was set back" "$future" $'waiting 40s before registering again\nslept 40\nregistered'
+}
+it_counts_the_backoff_from_the_last_failure
 
 echo
 echo "instances"
@@ -1119,6 +1184,34 @@ it_fails_verify_without_a_cap_on_all_of_ci() {
 }
 it_fails_verify_without_a_cap_on_all_of_ci
 
+it_fails_verify_for_a_runner_that_keeps_failing_not_for_a_repaired_one() {
+  # given a repaired runner that listens but had no job yet (1), one that waits
+  # after its third refused start (2), and one that waits after its second (3)
+  new_box
+  unit_state gha-runner@1.service active running
+  unit_state gha-runner@2.service activating start-pre
+  unit_state gha-runner@3.service activating start-pre
+  echo 6 > "$BOX/run/gha-runner/1.fails"
+  echo 3 > "$BOX/run/gha-runner/2.fails"
+  echo 2 > "$BOX/run/gha-runner/3.fails"
+
+  # when verify checks the box, and each runner's starts for themselves
+  local out n got=""
+  out=$(admin_probe 'runner_uid() { echo 4000000001; }; journalctl() { :; }; main verify' 2>&1)
+  for n in 1 2 3; do
+    got+="$(admin_probe "load_host_env; set +e; report_failed_starts $n >/dev/null 2>&1; echo \$?") "
+  done
+
+  # then only the one that keeps failing fails it, and the repaired one warns
+  assert_contains "should fail verify for a runner that keeps failing" "$out" \
+    " [x] gha-runner@2: its last 3 starts ran no job - now waiting 40s between attempts"
+  assert_not_contains "should not fail verify for a repaired runner that listens" "$out" " [x] gha-runner@1:"
+  assert_contains "should warn that its old count is still there" "$out" " [!] gha-runner@1: up now, but 6 starts in a row"
+  assert_not_contains "should say nothing before the third start" "$out" "gha-runner@3: its last"
+  assert_eq "should give a failing status for that one alone" "0 1 0 " "$got"
+}
+it_fails_verify_for_a_runner_that_keeps_failing_not_for_a_repaired_one
+
 echo
 echo "restart-idle"
 
@@ -1239,6 +1332,22 @@ it_drains_every_runner_without_killing_a_job_it_could_wait_for() {
 }
 it_drains_every_runner_without_killing_a_job_it_could_wait_for
 
+it_forgets_the_backoff_of_a_runner_it_drains() {
+  # given a runner that waits after six starts without a job, and one beside it
+  new_box
+  unit_state gha-runner@1.service activating start-pre
+  unit_state gha-runner@2.service activating start-pre
+  echo 6 > "$BOX/run/gha-runner/1.fails"; echo 6 > "$BOX/run/gha-runner/2.fails"
+
+  # when the first one is drained
+  admin_probe 'main drain 1' >/dev/null 2>&1
+
+  # then it is put back without the old wait, and only that one
+  assert_eq "should forget the count of the runner it drained" "no" "$(exists "$BOX/run/gha-runner/1.fails")"
+  assert_eq "should keep the count of a runner it was not asked to drain" "6" "$(cat "$BOX/run/gha-runner/2.fails" 2>/dev/null)"
+}
+it_forgets_the_backoff_of_a_runner_it_drains
+
 it_undrains_and_starts_again_only_the_runners_that_were_up() {
   # given runners 1 and 2 drained while up, runner 3 drained while stopped,
   # and all three down since
@@ -1304,6 +1413,33 @@ it_reports_down_only_the_runners_that_are_down() {
   assert_eq "should not reach the network for a box with no GitHub configuration" "no" "$(exists "$BOX/state/curl.log")"
 }
 it_reports_down_only_the_runners_that_are_down
+
+it_reports_down_a_runner_that_keeps_failing_not_a_repaired_one() {
+  # given a repaired runner that listens but had no job yet (1), one between two
+  # jobs (2), and one that waits after a refused start, which systemd shows with
+  # a clean result (3)
+  new_box
+  unit_state gha-runner@1.service active running
+  unit_state gha-runner@2.service activating auto-restart success 0
+  unit_state gha-runner@3.service activating start-pre success 0
+  echo 6 > "$BOX/run/gha-runner/1.fails"; echo 3 > "$BOX/run/gha-runner/3.fails"
+
+  # when the daily janitor runs
+  bash "${HOST_FILES}/runner-janitor.sh" >/dev/null 2>&1
+
+  # then only the refused one is named
+  assert_contains "should name a runner that keeps failing, and no other" \
+    "$(cat "$BOX/state/journal.log" 2>/dev/null)" "RUNNERS DOWN: 3 -"
+
+  # when it was repaired and listens
+  unit_state gha-runner@3.service active running
+  : > "$BOX/state/journal.log"
+  bash "${HOST_FILES}/runner-janitor.sh" >/dev/null 2>&1
+
+  # then nobody is down, although no job has cleared its count yet
+  assert_not_contains "should name nobody once it listens again" "$(cat "$BOX/state/journal.log")" "RUNNERS DOWN"
+}
+it_reports_down_a_runner_that_keeps_failing_not_a_repaired_one
 
 echo
 echo "reboot guard"

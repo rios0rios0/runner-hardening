@@ -1004,11 +1004,11 @@ echo
 echo "starts, stops and the backoff"
 
 it_neither_adds_to_a_backoff_nor_clears_one_by_resting() {
-  # given a runner that had earned a backoff, and a place that is taken
-  places_box 1 2; all_up; seconds 1
-  echo 3 > "$RUN/2.fails"
+  # given a runner that has earned a backoff, and a place that is taken
+  places_box 1 2; up 1; seconds 1
   job 1; settle
-  assert_eq "should take our own restart for no failure" "3" "$(cat "$RUN/2.fails")"
+  echo 3 > "$RUN/2.fails"
+  up 2
 
   # when it rests, is started again while resting, and rests again
   : > "$BOX/state/slept"
@@ -1025,6 +1025,50 @@ it_neither_adds_to_a_backoff_nor_clears_one_by_resting() {
   assert_eq "should count a real cycle without a job" "4" "$(cat "$RUN/2.fails")"
 }
 it_neither_adds_to_a_backoff_nor_clears_one_by_resting
+
+it_comes_back_without_an_old_backoff_when_its_place_is_free_again() {
+  # given a runner that registered again after an outage, and had no job since
+  places_box 1 2; all_up; seconds 1
+  echo 6 > "$RUN/2.fails"
+  : > "$BOX/state/slept"
+
+  # when the other organisation's job takes its place, and ends
+  job 1; settle
+  job_ends 1; seconds 1; systemd_settles
+
+  # then it is back in its queue at once, and nothing takes it for a failing one
+  assert_eq "should register again without the old wait" "yes no" "$(queued 2) $(awk '$1 > 60 { long = 1 } END { print long ? "yes" : "no" }' "$BOX/state/slept")"
+  assert_eq "should have no count left" "no" "$(exists "$RUN/2.fails")"
+}
+it_comes_back_without_an_old_backoff_when_its_place_is_free_again
+
+it_serves_a_backoff_once_when_its_place_is_taken_meanwhile() {
+  # given a runner that waits out its backoff while the other organisation's
+  # runner gets a job: the place is free when the wait begins, taken when it ends
+  places_box 1 2; up 1; seconds 1; job 1; seconds 1
+  mv "$RUN/places/1" "$BOX/state/taken"; echo "open 0 - 0 0 0 0" > "$RUN/places/1"
+  echo 6 > "$RUN/2.fails"; touch -d '+1 minute' "$RUN/2.fails"
+  cat > "$BOX/state/after-sleep" <<EOT
+#!/usr/bin/env bash
+# the wait is over: the count is as old, the place taken, and the service alive
+touch -d '301 seconds ago' "$RUN/2.fails"
+if [[ -e "$BOX/state/taken" ]]; then mv "$BOX/state/taken" "$RUN/places/1"; fi
+cut -d. -f1 "$BOX/state/uptime" > "$RUN/places.alive"
+EOT
+  chmod 0755 "$BOX/state/after-sleep"
+  : > "$BOX/state/slept"
+  up 2
+  assert_eq "should rest after its wait, its count as it was" "yes 300 6" "$(rests 2) $(paste -sd' ' "$BOX/state/slept") $(cat "$RUN/2.fails")"
+
+  # when that job ends
+  : > "$BOX/state/slept"
+  job_ends 1; seconds 1; systemd_settles
+
+  # then it registers without waiting a second time
+  assert_eq "should register once the place is free" "yes" "$(queued 2)"
+  assert_eq "should not serve the same backoff twice" "no" "$(awk '$1 > 60 { long = 1 } END { print long ? "yes" : "no" }' "$BOX/state/slept")"
+}
+it_serves_a_backoff_once_when_its_place_is_taken_meanwhile
 
 it_takes_a_restart_of_ours_in_exec_start_pre_for_no_failure() {
   # given a runner whose unit is still in ExecStartPre when the place is taken

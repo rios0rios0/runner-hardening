@@ -15,7 +15,8 @@
 #   pre   wait out the backoff, refuse an agent that is not registered, then
 #         write the cycle's marker
 #   post  count the cycle as one that ran no job, or clear the count -- unless
-#         the stop was asked for (a drain, a reboot, a converge)
+#         the stop was asked for (a drain, a reboot, a converge), which counts
+#         nothing, and clears the count of an agent that had started
 #
 # Never fails in post: an ExecStopPost that fails marks the unit's result
 # failed, and an agent that just finished a job cleanly would then read as a

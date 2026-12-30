@@ -686,8 +686,9 @@ from their pool: delete them there.
 
 A rotation restarts no runner: `gha-jitconfig` reads the stored PAT at every
 start, and every runner starts again after each job, so the new token is in use
-from each runner's next job. Once every host reports it, revoke the old token
-in GitHub.
+from each runner's next job. One that the old token kept from registering takes
+it up when its wait is over (see [Restarts](#restarts)). Once every host reports
+it, revoke the old token in GitHub.
 
 Every playbook is idempotent: a converge brings each host to what the inventory
 says, and a second one changes nothing. Edit `runner_github_labels` or
@@ -818,13 +819,21 @@ the last 5 minutes: a runner that has just registered is not a leak.
 A runner is back one second after its job ends. Every job ends in a restart, so
 that delay sits between every two jobs a runner takes; at 10 seconds it was most
 of the gap, spent idle while queued jobs waited. One whose starts keep failing —
-the listener exits without ever running a job — backs off instead: 10 seconds,
-then 20, 40, 80, 160, and at most 5 minutes between attempts, so a broken box
-does not spend the fleet's shared API budget minting and deleting
-registrations. The first cycle that runs a job resets it, and a stop somebody
-asked for (a drain, a reboot, the restart a converge makes) never counts.
-`verify` fails once three
-starts in a row have run no job, and `diagnose` shows the count.
+the service refuses its registration, or the listener exits without ever running
+a job — backs off instead: 10 seconds, then 20, 40, 80, 160, and at most 5
+minutes between attempts, counted from the last failure, so a broken box does not
+spend the fleet's shared API budget minting and deleting registrations. The first
+cycle that runs a job resets it, and a stop somebody asked for (a drain, a reboot,
+the restart a converge makes) never counts. `verify` fails, and the daily janitor
+logs `RUNNERS DOWN`, for a runner that is not up after three or more starts in a
+row without a job. One that is up again keeps its count until its next job or
+restart, and `verify` only warns about it. `diagnose` shows the count.
+
+A runner that is waiting when its cause is repaired reads the new token and
+configuration once the wait is over, so it is back within 5 minutes. To have it
+back at once, `drain` it and `undrain` it: a drain forgets the count. A plain
+`systemctl restart` forgets it only for a runner that is up, not for one that is
+still waiting.
 
 Whether a cycle ran a job is read from the `_diag/Worker_*.log` the runner
 writes for each one, never from the exit status, which the runner sets to 0 even
