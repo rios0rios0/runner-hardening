@@ -349,6 +349,23 @@ runner_unit_healthy() { # runner_unit_healthy <n>
                             "$(unit_prop "$1" ExecMainStatus)"
 }
 
+# runner_fails <n> -> how many starts in a row ran no job (record_cycle)
+runner_fails() {
+  local fails
+  fails=$(cat "$(run_dir)/${1}.fails" 2>/dev/null || echo 0)
+  [[ "$fails" =~ ^[0-9]+$ ]] || fails=0
+  printf '%s\n' "$fails"
+}
+
+# Does runner <n> keep failing to start? runner_unit_healthy cannot tell: one
+# that waits out its backoff is activating/start-pre, and systemd has already
+# set the result of its failed start back to success. The count gives it away,
+# but not alone: it stands until a job runs or somebody restarts the runner, so
+# one that was repaired and listens still has it. That one is active.
+runner_keeps_failing() { # runner_keeps_failing <n>
+  (( $(runner_fails "$1") >= 3 )) && ! systemctl is-active --quiet "$(unit_of "$1")"
+}
+
 # ===========================================================================
 # RESTART BACKOFF - for runners that are failing, and only for them
 #
@@ -390,13 +407,27 @@ cycle_ran_a_job() {
 
 # record_cycle <unit> <runner dir> <cycle marker> <fails file> - ExecStopPost's
 # half. Counts the cycles in a row that ran no job, and clears the count after
-# one that did. A stop somebody asked for - a drain, a reboot, a credential
-# rotation - is no failure even though that cycle ran no job either, and its
-# stop or restart job is still running while this does, which is how it is
-# told apart.
+# one that did. A stop somebody asked for - a drain, a reboot, a restart - is
+# no failure even though that cycle ran no job either, and its stop or restart
+# job is still running while this does, which is how it is told apart. By the
+# kind of the job, not by there being one: when an ExecStartPre fails, the
+# unit's own start job is still running here too. Taking that for a request left
+# every refused registration uncounted, and the runner asked again every two
+# seconds until the API budget it shares was gone.
+# With the cycle's marker, such a stop also clears the count: the runner had got
+# past its registration and was up, so what kept it from starting is over.
+# Without this, a repaired runner that no job has reached yet would read as a
+# failing one each time the places service restarts it, and its next failure would
+# cost the longest wait. Without the marker it was still waiting, and the count
+# stays: a restart must not cut the backoff short.
 record_cycle() {
-  local unit="$1" dir="$2" marker="$3" fails="$4" n
-  [[ -z "$(systemctl list-jobs --no-legend "$unit" 2>/dev/null)" ]] || return 0
+  local unit="$1" dir="$2" marker="$3" fails="$4" n job
+  # <number> <unit> <kind> <state>, or nothing
+  read -r _ _ job _ <<<"$(systemctl list-jobs --no-legend "$unit" 2>/dev/null)"
+  if [[ "$job" == "stop" || "$job" == "restart" ]]; then
+    if [[ -e "$marker" ]]; then rm -f "$fails"; fi
+    return 0
+  fi
   if cycle_ran_a_job "$dir" "$marker"; then
     rm -f "$fails"
   else
@@ -411,10 +442,19 @@ record_cycle() {
 # only if the last cycles ran no job. Waiting there, before any registration
 # exists, also means a `systemctl stop` cuts the wait short instead of sitting
 # it out.
+# The wait counts from the last failure, which is when record_cycle wrote the
+# file, so one that was served is not served again: a runner whose place is taken
+# when its wait ends rests without registering and keeps its count, and on a busy
+# place it could wait like that for hours. A file from the future (the clock was
+# set back) has no age, so the wait is served in full. A clock that jumps forward
+# costs one wait at most: the next failure writes the file again.
 wait_out_backoff() {
-  local fails wait
+  local fails wait now failed_at
   fails=$(cat "$1" 2>/dev/null || echo 0)
   wait=$(restart_backoff_delay "$fails")
+  now=$(date +%s)
+  failed_at=$(stat -c %Y "$1" 2>/dev/null || echo "$now")
+  if (( now > failed_at )); then wait=$(( wait - (now - failed_at) )); fi
   if (( wait > 0 )); then
     echo "${0##*/}: the last ${fails} start(s) ran no job - waiting ${wait}s before registering again"
     sleep "$wait"

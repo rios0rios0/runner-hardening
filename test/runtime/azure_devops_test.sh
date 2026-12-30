@@ -132,24 +132,29 @@ it_clears_the_count_after_a_cycle_that_ran_a_job() {
 }
 it_clears_the_count_after_a_cycle_that_ran_a_job
 
-it_leaves_the_count_alone_when_the_stop_was_asked_for() {
-  # given a job-less cycle ended by a stop somebody queued (a drain, a reboot)
-  azp_box; agent_tree 1 registered
-  echo 2 > "$BOX/run/azp-agent/1.fails"
-  run_cycle pre 1
+it_counts_no_stop_that_was_asked_for() {
+  # given two agents with an old count that somebody stops (a drain, a reboot):
+  # 1 still waits before its start, 2 had started
+  azp_box; agent_tree 1 registered; agent_tree 2 registered
+  echo 2 > "$BOX/run/azp-agent/1.fails"; echo 2 > "$BOX/run/azp-agent/2.fails"
+  run_cycle pre 2
   echo "41 azp-agent@1.service stop running" > "$BOX/state/jobs/azp-agent@1.service"
+  echo "42 azp-agent@2.service stop running" > "$BOX/state/jobs/azp-agent@2.service"
 
-  # when the cycle ends
-  run_cycle post 1
+  # when their cycles end
+  run_cycle post 1; run_cycle post 2
 
-  # then the stop is no failure: the count stays where it was
-  assert_eq "a requested stop is not counted" "2" "$(fails_of 1)"
+  # then neither stop is a failure, and the one that had started waits no more
+  assert_eq "a requested stop is not counted, and keeps the backoff of an agent that waits" "2" "$(fails_of 1)"
+  assert_eq "a requested stop clears the count of an agent that had started" "none" "$(fails_of 2)"
 }
-it_leaves_the_count_alone_when_the_stop_was_asked_for
+it_counts_no_stop_that_was_asked_for
 
 it_counts_a_start_that_never_reached_its_marker() {
-  # given an agent whose pre failed before it wrote a marker
+  # given an agent whose pre failed before it wrote a marker, the unit's own
+  # start job still in flight
   azp_box; agent_tree 1 registered
+  echo "41 azp-agent@1.service start running" > "$BOX/state/jobs/azp-agent@1.service"
 
   # when the unit's post runs anyway, as systemd runs it after a failed start
   run_cycle post 1
@@ -161,9 +166,11 @@ it_counts_a_start_that_never_reached_its_marker() {
 it_counts_a_start_that_never_reached_its_marker
 
 it_waits_out_the_backoff_before_starting_again() {
-  # given an agent whose last two starts ran no job
+  # given an agent whose last two starts ran no job, the last one just now: a
+  # little later, so that a slow test does not eat into the wait
   azp_box; agent_tree 1 registered
   echo 2 > "$BOX/run/azp-agent/1.fails"
+  touch -d '+1 minute' "$BOX/run/azp-agent/1.fails"
 
   # when its next cycle starts
   run_cycle pre 1

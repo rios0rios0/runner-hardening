@@ -88,6 +88,7 @@ if [[ "$token" != "$want" ]]; then echo "$org" >> "$D/wrong-token"; answer 401 '
 exec 9> "$D/lock"; flock 9
 case "$m" in
   POST)
+    if [[ -e "$D/refuse" ]]; then answer 403 '{}'; fi
     id=$(( $(cat "$D/last-id" 2>/dev/null || echo 100) + 1 )); echo "$id" > "$D/last-id"
     : > "$D/reg/${id}.${org}"
     answer 201 "{\"encoded_jit_config\":\"${id}\",\"runner\":{\"id\":${id}}}" ;;
@@ -295,6 +296,20 @@ if within 10 is 2 SubState start-pre; then
 else
   fail "should start a unit in ExecStartPre again" "it was never seen in that state"
 fi
+
+echo; echo "GitHub refuses a registration"
+systemctl stop "$(unit 2)"
+rm -f /run/gha-runner/2.fails
+touch "$D/refuse"
+n=$(posts second-org)
+systemctl start --no-block "$(unit 2)"
+# 10 seconds between the first two starts, and 20 before the third.
+sleep 20
+rm -f "$D/refuse"
+same "should count each refused start, and wait before the next" "2 2" \
+  "$(cat /run/gha-runner/2.fails 2>&1) $(( $(posts second-org) - n ))"
+gha-admin drain 2 >/dev/null; gha-admin undrain 2 >/dev/null
+check "should come back at once from a drain, without the old wait" 5 listening second-org
 
 echo; echo "a runner that worked for another organisation"
 echo 'not of any runner' > "$CANARY"

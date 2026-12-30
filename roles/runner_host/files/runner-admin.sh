@@ -122,9 +122,26 @@ report_runner_slice() { # report_runner_slice <n> <uid> <slice>
   fi
 }
 
+# To systemd, a runner that keeps failing to start looks like one between
+# jobs - a clean exit, then auto-restart - because run-helper exits 0 even
+# on a terminated error. The job-less count the unit's ExecStopPost keeps
+# is what gives it away. On a runner that is up it is only a warning: the
+# count of one that was repaired goes with its next job or restart.
+report_failed_starts() { # report_failed_starts <n> -> 1 when it keeps failing
+  local fails
+  fails=$(runner_fails "$1")
+  if runner_keeps_failing "$1"; then
+    err "${RUNNER_UNIT}@${1}: its last ${fails} starts ran no job - now waiting $(restart_backoff_delay "$fails")s between attempts (see: ${0##*/} diagnose)"
+    return 1
+  elif (( fails >= 3 )); then
+    warn "${RUNNER_UNIT}@${1}: up now, but ${fails} starts in a row before ran no job - the count goes with its next job or restart"
+  fi
+  return 0
+}
+
 mode_verify() {
   head1 "Verification"
-  local fail=0 n u uid g bad ou st sub res code fails out
+  local fail=0 n u uid g bad ou st sub res code out
   local -a olds=()
 
   read -ra olds <<<"$RUNNER_OLD_USERS"
@@ -214,16 +231,7 @@ mode_verify() {
         | sed 's/^/      /' || echo "      (no journal)"
       echo "${C_DIM}      -----------------------------${C_R}"
     fi
-    # To systemd, a runner that keeps failing to start looks like one between
-    # jobs - a clean exit, then auto-restart - because run-helper exits 0 even
-    # on a terminated error. The job-less count the unit's ExecStopPost keeps
-    # is what gives it away.
-    fails=$(cat "$(run_dir)/${n}.fails" 2>/dev/null || echo 0)
-    [[ "$fails" =~ ^[0-9]+$ ]] || fails=0
-    if (( fails >= 3 )); then
-      err "${RUNNER_UNIT}@${n}: its last ${fails} starts ran no job - now waiting $(restart_backoff_delay "$fails")s between attempts (see: ${0##*/} diagnose)"
-      fail=1
-    fi
+    report_failed_starts "$n" || fail=1
   done
 
   # Prove the socket is genuinely rootless: uid 0 inside must not be root outside.
@@ -836,6 +844,11 @@ mode_drain() {
     fi
     # Idle now (or out of budget): stopping is instant and takes nothing with it.
     systemctl stop "$(unit_of "$n")" 2>/dev/null || true
+    # Whoever puts it back, undrain or a converge, starts it with a `systemctl
+    # start` that lasts as long as the backoff does, up to 5 minutes for each
+    # runner in turn - and has most likely just repaired what earned it. The stop
+    # itself clears the count only of a runner that was up (record_cycle).
+    rm -f "$(run_dir)/${n}.fails"
     ok "runner ${n} drained"
   done
   ok "all ${#inst[@]} runner(s) down - nothing is writing to their trees"

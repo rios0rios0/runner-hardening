@@ -70,10 +70,11 @@ main() {
   # it as dead put a daily "RUNNERS DOWN" line in the journal naming healthy
   # runners and blaming an expired PAT. runner_unit_healthy is the one verify
   # uses. An instance the flavour has not registered yet has nothing to run,
-  # which is not down either.
+  # which is not down either. One that keeps failing to start is, although
+  # systemd shows it as if it were between jobs.
   for n in $(seq 1 "$RUNNER_COUNT"); do
     if has_hook vendor_registered && ! vendor_registered "$n"; then continue; fi
-    runner_unit_healthy "$n" || dead+=("$n")
+    if runner_keeps_failing "$n" || ! runner_unit_healthy "$n"; then dead+=("$n"); fi
   done
   if (( ${#dead[@]} )); then
     log "RUNNERS DOWN: ${dead[*]} - check 'journalctl -u $(unit_of "${dead[0]}")'."

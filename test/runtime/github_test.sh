@@ -201,6 +201,21 @@ it_counts_a_cycle_that_ran_no_job_and_cleans_up_its_registration() {
 }
 it_counts_a_cycle_that_ran_no_job_and_cleans_up_its_registration
 
+it_counts_a_registration_that_was_refused() {
+  # given runner 1 whose gha-jitconfig failed: nothing minted, and the unit's
+  # own start job still in flight
+  new_box; github_config
+  mkdir -p "$BOX/opt/actions-runner/1/_diag"
+  echo '17 gha-runner@1.service start running' > "$BOX/state/jobs/gha-runner@1.service"
+
+  # when its ExecStopPost runs
+  reap_probe >/dev/null 2>&1
+
+  # then the refused start is counted for the backoff
+  assert_eq "should count a start GitHub refused" "1" "$(cat "$BOX/run/gha-runner/1.fails" 2>/dev/null)"
+}
+it_counts_a_registration_that_was_refused
+
 it_clears_the_count_after_a_job_judged_in_host_envs_tree() {
   # given runner 1 backing off, whose latest cycle ran a job in the tree
   # host.env names - not in the RUNNER_BASE the env file still carries
