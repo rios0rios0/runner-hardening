@@ -192,6 +192,7 @@ shows each one in place.
 | `runner_disk_soft_pct`            | `75`                         | disk use at which the disk guard starts freeing a runner's caches before its next job, the janitor trims Docker, and `verify` warns |
 | `runner_disk_hard_pct`            | `90`                         | disk use at which the janitor prunes Docker in full and `verify` fails |
 | `runner_stale_days`               | `7`                          | a cache entry no job has read for this many days is the first to go |
+| `runner_go_cache_days`            | `2`                          | an entry of Go's build cache no job has used for this many days goes next, if the disk is still over `runner_disk_soft_pct` — see [Disk](#disk) |
 | `runner_home_keep_extra`          | `[]`                         | more `$HOME`-relative paths a home reset must keep. With `runner_trust: untrusted` they survive every reset, so whatever one job leaves there reaches the next; the converge warns |
 | `runner_home_seed`                | `{}`                         | `{relative_path: source}`: a file or directory on the host, copied once into every runner home, owner fixed, mode kept. A home reset keeps each one too, so with `runner_trust: untrusted` the converge warns, and `.local/bin`, first on every agent's `PATH`, must never be seeded there |
 | `runner_dismantle_rootful_docker` | `true`                       | disable the rootful Docker and containerd daemons and delete their image store, once |
@@ -979,9 +980,21 @@ loss first, and stops as soon as the disk is back under the threshold:
 
 1. a workspace left behind by a job that was killed before its cleanup ran
 2. tool versions and caches no job has read in `runner_stale_days` (7) days
-3. the runner's Docker images, volumes and build cache
-4. the runner's whole hosted tool cache
-5. everything in its home the roles did not put there
+3. the entries of Go's build cache no job has used in `runner_go_cache_days` (2)
+   days
+4. the runner's Docker images, volumes and build cache
+5. the runner's whole hosted tool cache
+6. everything in its home the roles did not put there
+
+Step 2 judges each folder in `~/.cache` as a whole, and a runner that builds Go
+every day never leaves `~/.cache/go-build` unread. So step 3 looks at its single
+entries, as Go itself does, which deletes one only after five days. A deleted
+entry costs one more build of that package. The step knows only
+`~/.cache/go-build`, where Go puts this cache by default and where the roles
+leave it: a cache that a job moves with `GOCACHE` or `XDG_CACHE_HOME` is not
+trimmed this way. A `~/.cache/go-build` that is a link, that lies on another
+disk than the home, or that `runner_home_keep_extra` or `runner_home_seed` names
+is left alone too.
 
 An Azure Pipelines agent keeps its workspace on purpose (see
 [The workspace stays between jobs](#the-workspace-stays-between-jobs)), so

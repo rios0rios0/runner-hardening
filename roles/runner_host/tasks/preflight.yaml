@@ -98,6 +98,7 @@
       - "(runner_disk_soft_pct | string) is match('^[0-9]+$') and (runner_disk_hard_pct | string) is match('^[0-9]+$')"
       - "0 < runner_disk_soft_pct | int < runner_disk_hard_pct | int <= 100"
       - "(runner_stale_days | string) is match('^[1-9][0-9]*$')"
+      - "(runner_go_cache_days | string) is match('^[1-9][0-9]*$')"
       - "(runner_mem_mb | string) is match('^[0-9]+$') and (runner_vcpus | string) is match('^[1-9][0-9]*$')"
     fail_msg: >-
       An answer is out of range: runner_trust is internal or untrusted;
@@ -107,7 +108,8 @@
       runner_old_users lists account names, never root nor one of this role's
       own {{ runner_user_prefix }}<n> users; runner_drain_timeout is a number of
       seconds; 0 < runner_disk_soft_pct < runner_disk_hard_pct <= 100;
-      runner_stale_days is a positive number of days.
+      runner_stale_days and runner_go_cache_days are each a positive number of
+      days.
     quiet: true
 
 # A path with a space would split RUNNER_HOME_KEEP, which is space-separated,

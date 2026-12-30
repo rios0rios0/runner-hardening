@@ -62,6 +62,9 @@ KEEP=()
 # Judged child by child rather than whole: ~/.cache holds a dozen unrelated
 # tools' caches, and one of them in daily use must not keep the rest alive.
 SPLIT=(.cache)
+# Where Go keeps its build cache unless a job sets GOCACHE or XDG_CACHE_HOME,
+# which no unit does.
+GO_CACHE=".cache/go-build"
 declare -A WHERE=()
 STEPS=()
 
@@ -234,6 +237,40 @@ evict_stale_tools() {
   drop_empty_dirs "$TC"
 }
 evict_stale_home() { evict_stale home_entries "$H"; }
+# Go's build cache is one entry to the step above, and a runner that builds Go
+# every day reads something in it every day, so there it never goes stale. But
+# most of what it holds is no longer used, and Go itself deletes an entry only
+# after five days. So this step does what Go's own Trim does, only sooner: in
+# the 256 folders 00 to ff, the entries that end with -a and -d, and nothing
+# else. An executable is a folder that ends with -d, and goes whole; the time of
+# that folder counts, never that of the file in it. The fuzz folder and the
+# loose files (README, trim.txt, testexpire.txt) stay.
+#
+# The modification time says when a job last used an entry: Go sets it on each
+# use, but at most once an hour. Hence the hour on top, which Go's Trim adds
+# too: without it an entry used 47 hours ago could count as two days old. In
+# minutes, because -mtime rounds down to whole days.
+#
+# No job of this runner runs now. Should something that an earlier job left
+# behind still build, it is as safe as Go's own Trim: what that build has looked
+# up has a new time and stays, and an entry that is gone is built again.
+#
+# One find does it all, since the cache can hold several hundred thousand
+# entries. It follows no link: neither .cache nor go-build may be one, find does
+# not enter a linked folder, and an entry that is a link is neither -type. A
+# go-build on another disk stays: emptying it would not help the full one.
+evict_stale_go_builds() {
+  local c="${H}/.cache" d="${H}/${GO_CACHE}" k
+  # What an operator chose to keep, this step keeps too, like the one above.
+  for k in "${KEEP[@]}"; do [[ "$GO_CACHE" == "$k" || "$GO_CACHE" == "$k"/* ]] && return 0; done
+  [[ -d "$c" && ! -L "$c" && -d "$d" && ! -L "$d" ]] || return 0
+  [[ "$(stat -c %d "$d" 2>/dev/null)" == "$(stat -c %d "$H" 2>/dev/null)" ]] || return 0
+  as_runner "$N" find "$d" -xdev -mindepth 2 -maxdepth 2 \
+    -path '*/go-build/[0-9a-f][0-9a-f]/*' \( -name '*-a' -o -name '*-d' \) \
+    -mmin "+$(( GO_CACHE_DAYS * 1440 + 60 ))" \
+    \( -type f -delete -o -type d -exec rm -rf --one-file-system -- {} + \) 2>/dev/null
+  return 0
+}
 evict_stale_work() {
   evict_stale build_dirs "$R"
   evict_stale task_versions "$R" rm_task_version
@@ -280,6 +317,7 @@ WIPE_STEPS=(
   work:drop_leftover_work
   tools:evict_stale_tools
   home:evict_stale_home
+  home:evict_stale_go_builds   # Go's build cache, entry by entry
   home:prune_docker       # the rootless data root lives in $HOME
   tools:wipe_toolcache
   home:reset_home
@@ -290,6 +328,7 @@ LRU_STEPS=(
   work:evict_stale_work   # stale build directories, task versions, tools, logs
   tools:evict_stale_tools
   home:evict_stale_home
+  home:evict_stale_go_builds   # Go's build cache, entry by entry
   work:drop_build_dirs
   work:drop_task_cache
   home:prune_docker       # the rootless data root lives in $HOME
@@ -411,6 +450,7 @@ guard_init() {
   load_host_env || return 1
   SOFT="$RUNNER_DISK_SOFT"   # the janitor's soft threshold, read the same way
   STALE_DAYS="$RUNNER_STALE_DAYS"   # unread this long, a cache entry is not earning its space
+  GO_CACHE_DAYS="$RUNNER_GO_CACHE_DAYS"   # the same, for one entry of Go's build cache
   RUID=$(runner_uid "$N") || return 1
   H=$(runner_home "$N")
   TC=$(runner_toolcache "$N")

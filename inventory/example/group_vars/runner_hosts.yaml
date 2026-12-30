@@ -48,6 +48,8 @@ runner_trust: 'internal'
 # runner_disk_soft_pct: 75           # the disk guard starts freeing caches here
 # runner_disk_hard_pct: 90           # the janitor prunes Docker in full here
 # runner_stale_days: 7               # unread this long, a cache entry goes first
+# runner_go_cache_days: 2            # unused this long, an entry of Go's build cache
+#                                    # goes next
 # runner_home_keep_extra: []         # $HOME-relative paths a home reset must keep,
 #                                    # but for a change of the organisation
 # runner_home_seed: {}               # {relative_path: source on the host}, copied
